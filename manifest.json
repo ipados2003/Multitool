@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Multitool",
+  "version": "1.0.0",
+  "description": "Outils configurables indépendamment par site.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuJEXNlnTPZGxV4V6IJKpUz3ZP30W8PEpmO+UnK967/QGCYRgUBYCmXLzcs6alAqbXwhiCIw+weLMVcrOVP7GyD6rqOVXjo/rri2OISmqSDQmjr9i4D0P7ELqrIp58+X8tvfxbF723RbuYyiAfgcJq2yEzbJ+yv6/BXNPJSS+3mds6y7nRLpMvAs9ZjJOFrUYZmOc7nBm8TezvmtClvOVCAuHNtftawwKa4aFPvoz7MLtXD2rob3Fx9/uPSsmibrfjAEtjvs1vXbQNlEaMsVSmLrf+EuiMT7uLAxo8JzqgoDA3VA5sikOg8JfL8mPVlILVOj3g8aH++5V+kl4WqYsCwIDAQAB",
+  "permissions": ["activeTab", "storage"],
+  "action": {
+    "default_title": "Multitool",
+    "default_popup": "popup/popup.html"
+  },
+  "options_page": "options/options.html",
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "all_frames": true,
+      "js": [
+        "shared/defaults.js",
+        "shared/storage.js",
+        "tools/videoControl.js",
+        "tools/imageControl.js",
+        "content.js"
+      ]
+    }
+  ]
+}

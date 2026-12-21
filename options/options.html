@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Multitool — Stockage &amp; Sites</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="page-header">
+        <div>
+          <h1 class="page-title">Multitool</h1>
+          <p class="page-subtitle">Gestion du stockage synchronisé et des sites configurés</p>
+        </div>
+        <button id="refreshBtn" type="button" class="btn-secondary">Actualiser</button>
+      </header>
+
+      <section class="card">
+        <h2 class="card-title">Utilisation du stockage synchronisé</h2>
+        <div class="stats-grid">
+          <div class="stat-box">
+            <span class="stat-label">Espace utilisé</span>
+            <span id="bytesText" class="stat-value">Chargement…</span>
+            <div class="progress-bar">
+              <div id="bytesBar" class="progress-fill"></div>
+            </div>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">Clés enregistrées</span>
+            <span id="keysText" class="stat-value">Chargement…</span>
+            <div class="progress-bar">
+              <div id="keysBar" class="progress-fill"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Sites enregistrés (<span id="sitesCount">0</span>)</h2>
+          <input
+            id="searchInput"
+            type="search"
+            class="search-input"
+            placeholder="Filtrer un site…"
+            aria-label="Filtrer les sites"
+          />
+        </div>
+        <div id="sitesList" class="sites-list"></div>
+      </section>
+
+      <p id="status" class="status" aria-live="polite"></p>
+      <p id="error" class="error" hidden></p>
+    </main>
+
+    <script src="../shared/defaults.js"></script>
+    <script src="../shared/storage.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>

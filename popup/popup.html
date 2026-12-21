@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Multitool</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="wrap">
+      <header class="header">
+        <h1 class="title">Multitool</h1>
+        <div class="site-card">
+          <span class="label">Site actif</span>
+          <span id="pageUrl" class="value">Chargement…</span>
+        </div>
+      </header>
+
+      <section id="toolsSection" class="tools-tabs" hidden>
+        <div id="tabsBar" class="tabs-bar" role="tablist" aria-label="Outils disponibles"></div>
+        <div id="tabPanels" class="tab-panels"></div>
+      </section>
+
+      <p id="status" class="status" aria-live="polite"></p>
+      <p id="error" class="error" hidden></p>
+    </main>
+
+    <script src="../shared/defaults.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
