@@ -9,11 +9,20 @@
   <body>
     <main class="wrap">
       <header class="header">
-        <h1 class="title">Multitool</h1>
-        <div class="site-card">
-          <span class="label">Site actif</span>
-          <span id="pageUrl" class="value">Chargement…</span>
+        <div class="top-bar">
+          <div class="brand">
+            <!-- Placeholder logo (remplaçable par <img src="../icons/icon.png" class="brand-logo" alt="">) -->
+            <span class="img-placeholder brand-logo" aria-hidden="true">M</span>
+            <h1 class="title">Multitool</h1>
+          </div>
+
+          <div id="sitePill" class="site-pill" title="Site actif">
+            <span id="siteFavicon" class="img-placeholder site-favicon" aria-hidden="true">🌐</span>
+            <span id="pageUrl" class="site-host">Chargement…</span>
+          </div>
         </div>
+
+        <div id="scopeBarContainer"></div>
       </header>
 
       <section id="toolsSection" class="tools-tabs" hidden>
@@ -23,9 +32,21 @@
 
       <p id="status" class="status" aria-live="polite"></p>
       <p id="error" class="error" hidden></p>
+
+      <footer class="popup-footer">
+        <button id="manageSitesBtn" type="button" class="settings-link">
+          <span class="settings-link-left">
+            <span class="img-placeholder settings-icon" aria-hidden="true">⚙</span>
+            <span>Réglages généraux</span>
+          </span>
+          <span class="settings-chevron" aria-hidden="true">›</span>
+        </button>
+        <p id="footerMeta" class="footer-meta">Multitool</p>
+      </footer>
     </main>
 
     <script src="../shared/defaults.js"></script>
+    <script src="../shared/storage.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

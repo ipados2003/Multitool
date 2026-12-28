@@ -3,68 +3,88 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Multitool — Configuration globale &amp; Stockage</title>
+    <title>Multitool — Réglages généraux</title>
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
-    <main class="page">
-      <header class="page-header">
-        <div>
-          <h1 class="page-title">Multitool</h1>
-          <p class="page-subtitle">Configuration globale, stockage synchronisé et sites enregistrés</p>
-        </div>
-        <button id="refreshBtn" type="button" class="btn-secondary">Actualiser</button>
-      </header>
-
-      <section class="card">
-        <div class="card-header">
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="brand">
+          <!-- Placeholder logo -->
+          <span class="img-placeholder brand-logo" aria-hidden="true">M</span>
           <div>
-            <h2 class="card-title">Configuration globale (Sync)</h2>
-            <p class="card-desc">
-              Valeurs héritées par tous les sites où l'outil est activé (sauf surcharge spécifique au site ou locale).
-            </p>
+            <h1 class="brand-title">Multitool</h1>
+            <p id="versionText" class="brand-version">Réglages généraux</p>
           </div>
         </div>
-        <div id="globalToolsContainer" class="global-tools"></div>
-      </section>
 
-      <section class="card">
-        <h2 class="card-title">Utilisation du stockage synchronisé</h2>
-        <div class="stats-grid">
-          <div class="stat-box">
-            <span class="stat-label">Espace utilisé</span>
-            <span id="bytesText" class="stat-value">Chargement…</span>
-            <div class="progress-bar">
-              <div id="bytesBar" class="progress-fill"></div>
+        <nav id="sidebarNav" class="nav" aria-label="Sections des réglages"></nav>
+
+        <div class="sidebar-footer">
+          <button id="refreshBtn" type="button" class="btn-secondary btn-full">
+            ↻ Actualiser
+          </button>
+        </div>
+      </aside>
+
+      <main class="content">
+        <div id="viewsContainer" class="views-container"></div>
+
+        <!-- Vue dédiée : Sites & Stockage -->
+        <section id="view-sites" class="view-section" hidden>
+          <header class="view-header">
+            <div class="view-header-left">
+              <span class="img-placeholder view-icon" aria-hidden="true">🌐</span>
+              <div>
+                <h2 class="view-title">Sites &amp; Stockage</h2>
+                <p class="view-desc">
+                  Consultez l'espace utilisé sur votre compte et gérez les sites configurés.
+                </p>
+              </div>
+            </div>
+          </header>
+
+          <div class="card">
+            <h3 class="card-title">Espace utilisé sur mon compte</h3>
+            <div class="stats-grid">
+              <div class="stat-box">
+                <span class="stat-label">Stockage</span>
+                <span id="bytesText" class="stat-value">Chargement…</span>
+                <div class="progress-bar">
+                  <div id="bytesBar" class="progress-fill"></div>
+                </div>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Sites &amp; réglages</span>
+                <span id="keysText" class="stat-value">Chargement…</span>
+                <div class="progress-bar">
+                  <div id="keysBar" class="progress-fill"></div>
+                </div>
+              </div>
             </div>
           </div>
-          <div class="stat-box">
-            <span class="stat-label">Clés enregistrées</span>
-            <span id="keysText" class="stat-value">Chargement…</span>
-            <div class="progress-bar">
-              <div id="keysBar" class="progress-fill"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">
+                Sites enregistrés <span id="sitesCount" class="count-pill">0</span>
+              </h3>
+              <input
+                id="searchInput"
+                type="search"
+                class="search-input"
+                placeholder="Rechercher un site…"
+                aria-label="Rechercher un site"
+              />
             </div>
+            <div id="sitesList" class="sites-list"></div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Sites enregistrés (<span id="sitesCount">0</span>)</h2>
-          <input
-            id="searchInput"
-            type="search"
-            class="search-input"
-            placeholder="Filtrer un site…"
-            aria-label="Filtrer les sites"
-          />
-        </div>
-        <div id="sitesList" class="sites-list"></div>
-      </section>
-
-      <p id="status" class="status" aria-live="polite"></p>
-      <p id="error" class="error" hidden></p>
-    </main>
+        <p id="status" class="status" aria-live="polite"></p>
+        <p id="error" class="error" hidden></p>
+      </main>
+    </div>
 
     <script src="../shared/defaults.js"></script>
     <script src="../shared/storage.js"></script>

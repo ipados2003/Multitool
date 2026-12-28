@@ -1,21 +1,73 @@
 const { TOOL_DEFINITIONS } = globalThis.MultitoolShared;
 const { getSiteState, setSiteField, resetSiteField } = globalThis.MultitoolStorage;
 
-async function getCurrentSiteHost() {
+// Placeholders d'icônes et noms courts pour les onglets (remplaçables par tes propres images)
+const TOOL_UI_META = {
+  videoControl: {
+    shortName: "Vidéo",
+    icon: "▶",
+    viewLabel: "Vue Vidéo active"
+  },
+  imageControl: {
+    shortName: "Images",
+    icon: "🖼",
+    viewLabel: "Vue Images active"
+  }
+};
+
+function getToolUiMeta(tool) {
+  return (
+    TOOL_UI_META[tool.id] || {
+      shortName: tool.name,
+      icon: "★",
+      viewLabel: `Vue ${tool.name} active`
+    }
+  );
+}
+
+async function getCurrentSiteInfo() {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   const url = tab?.url || "";
 
-  if (!url) return "";
+  if (!url) return { host: "", favIconUrl: "" };
 
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return "";
+      return { host: "", favIconUrl: "" };
     }
-    return parsed.hostname;
+    return {
+      host: parsed.hostname,
+      favIconUrl: typeof tab?.favIconUrl === "string" ? tab.favIconUrl : ""
+    };
   } catch {
-    return "";
+    return { host: "", favIconUrl: "" };
   }
+}
+
+function renderSiteFavicon(favIconUrl) {
+  const container = document.getElementById("siteFavicon");
+  if (!container) return;
+
+  const isSupportedUrl =
+    typeof favIconUrl === "string" &&
+    (favIconUrl.startsWith("https://") ||
+      favIconUrl.startsWith("http://") ||
+      favIconUrl.startsWith("data:image/"));
+
+  if (!isSupportedUrl) {
+    container.textContent = "🌐";
+    return;
+  }
+
+  const img = document.createElement("img");
+  img.src = favIconUrl;
+  img.alt = "";
+  img.addEventListener("error", () => {
+    container.textContent = "🌐";
+  });
+
+  container.replaceChildren(img);
 }
 
 function setError(message) {
@@ -43,6 +95,18 @@ function setStatus(message) {
       el.textContent = "";
     }, 2000);
   }
+}
+
+function updateFooterMeta(activeTool) {
+  const metaEl = document.getElementById("footerMeta");
+  if (!metaEl) return;
+  const version = chrome.runtime?.getManifest?.()?.version || "1.0.0";
+  if (!activeTool) {
+    metaEl.textContent = `Multitool v${version}`;
+    return;
+  }
+  const ui = getToolUiMeta(activeTool);
+  metaEl.textContent = `Multitool v${version} • ${ui.viewLabel}`;
 }
 
 const IGNORED_CAPTURE_KEYS = new Set([
@@ -80,11 +144,11 @@ function createSourceBadge(source) {
   if (source !== "site-sync" && source !== "site-local") return null;
   const badge = document.createElement("span");
   badge.className = "source-badge" + (source === "site-local" ? " is-local" : "");
-  badge.textContent = source === "site-local" ? "Local" : "Site";
+  badge.textContent = source === "site-local" ? "Ce PC" : "Site";
   badge.title =
     source === "site-local"
-      ? "Personnalisé localement sur cet appareil"
-      : "Personnalisé pour ce site (Sync)";
+      ? "Personnalisé uniquement sur cet appareil"
+      : "Personnalisé pour ce site (synchronisé)";
   return badge;
 }
 
@@ -95,8 +159,8 @@ function createResetButton(scope, onReset) {
   btn.textContent = "↺";
   btn.title =
     scope === "local"
-      ? "Supprimer la surcharge locale"
-      : "Revenir à la valeur globale";
+      ? "Supprimer le réglage local (revenir à Mon compte)"
+      : "Revenir au réglage général";
   btn.setAttribute("aria-label", btn.title);
   btn.addEventListener("click", (e) => {
     e.preventDefault();
@@ -127,26 +191,16 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
 
   const label = document.createElement("span");
   label.className = "option-label";
-  label.textContent = field.label;
+  label.textContent = "Raccourcis actifs";
   labelWrap.appendChild(label);
 
   const badge = createSourceBadge(meta.source);
   if (badge) labelWrap.appendChild(badge);
 
-  const headerActions = document.createElement("div");
-  headerActions.className = "block-header-actions";
-
+  blockHeader.appendChild(labelWrap);
   if (meta.canReset) {
-    headerActions.appendChild(createResetButton(meta.scope, () => onResetField(field.key)));
+    blockHeader.appendChild(createResetButton(meta.scope, () => onResetField(field.key)));
   }
-
-  const addBtn = document.createElement("button");
-  addBtn.type = "button";
-  addBtn.className = "btn-add";
-  addBtn.textContent = field.addLabel || "+ Ajouter";
-
-  headerActions.appendChild(addBtn);
-  blockHeader.append(labelWrap, headerActions);
 
   const listEl = document.createElement("div");
   listEl.className = "bindings-list";
@@ -154,6 +208,11 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
   const warningEl = document.createElement("p");
   warningEl.className = "bindings-warning";
   warningEl.hidden = true;
+
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "btn-add-full";
+  addBtn.textContent = "+ Ajouter un raccourci";
 
   const getDuplicateKeys = () => {
     const counts = new Map();
@@ -195,7 +254,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
     const duplicateKeys = getDuplicateKeys();
     if (duplicateKeys.size > 0) {
       const labels = Array.from(duplicateKeys).map(formatKeyLabel).join(", ");
-      warningEl.textContent = `Attention : touche en double (${labels}) — seule la première commande sera exécutée.`;
+      warningEl.textContent = `Attention : touche en double (${labels}) — seule la première action sera exécutée.`;
       warningEl.hidden = false;
     } else {
       warningEl.textContent = "";
@@ -205,7 +264,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
     if (items.length === 0) {
       const empty = document.createElement("p");
       empty.className = "bindings-empty";
-      empty.textContent = "Aucune commande configurée.";
+      empty.textContent = "Aucun raccourci configuré pour le moment.";
       listEl.appendChild(empty);
       return;
     }
@@ -214,29 +273,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
       const row = document.createElement("div");
       row.className = "binding-row";
 
-      const cmdSelect = document.createElement("select");
-      cmdSelect.className = "option-input binding-command";
-      cmdSelect.setAttribute("aria-label", "Commande");
-
-      const groupedCommands = groupCommandsByCategory();
-      for (const [category, cmds] of groupedCommands) {
-        const optgroup = document.createElement("optgroup");
-        optgroup.label = category;
-        for (const cmd of cmds) {
-          const opt = document.createElement("option");
-          opt.value = cmd.id;
-          opt.textContent = cmd.label;
-          optgroup.appendChild(opt);
-        }
-        cmdSelect.appendChild(optgroup);
-      }
-
-      const initialCmd = commandsById.get(item.command) || commands[0];
-      if (initialCmd) {
-        item.command = initialCmd.id;
-        cmdSelect.value = initialCmd.id;
-      }
-
+      // 1. Touche clavier (à gauche comme sur la maquette)
       const keyBtn = document.createElement("button");
       keyBtn.type = "button";
       keyBtn.className = "binding-key";
@@ -251,7 +288,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
         if (capturing) {
           keyBtn.title = "Appuyez sur une touche (Échap pour annuler)";
         } else if (isDuplicate) {
-          keyBtn.title = "Attention : cette touche est déjà assignée à une autre commande";
+          keyBtn.title = "Attention : cette touche est déjà utilisée";
         } else {
           keyBtn.title = "Cliquer puis appuyer sur une touche";
         }
@@ -282,9 +319,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
             stopCapture();
             return;
           }
-          if (IGNORED_CAPTURE_KEYS.has(event.key)) {
-            return;
-          }
+          if (IGNORED_CAPTURE_KEYS.has(event.key)) return;
           event.preventDefault();
           event.stopPropagation();
           item.key = normalizeCapturedKey(event.key);
@@ -293,10 +328,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
           commit(true);
         };
 
-        const onBlur = () => {
-          stopCapture();
-        };
-
+        const onBlur = () => stopCapture();
         keyBtn.addEventListener("keydown", onKeyDown);
         keyBtn.addEventListener("blur", onBlur);
 
@@ -306,11 +338,41 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
         };
       });
 
+      const arrow = document.createElement("span");
+      arrow.className = "binding-arrow";
+      arrow.textContent = "→";
+      arrow.setAttribute("aria-hidden", "true");
+
+      // 2. Sélecteur de commande
+      const cmdSelect = document.createElement("select");
+      cmdSelect.className = "option-input binding-command";
+      cmdSelect.setAttribute("aria-label", "Action");
+
+      const groupedCommands = groupCommandsByCategory();
+      for (const [category, cmds] of groupedCommands) {
+        const optgroup = document.createElement("optgroup");
+        optgroup.label = category;
+        for (const cmd of cmds) {
+          const opt = document.createElement("option");
+          opt.value = cmd.id;
+          opt.textContent = cmd.label;
+          optgroup.appendChild(opt);
+        }
+        cmdSelect.appendChild(optgroup);
+      }
+
+      const initialCmd = commandsById.get(item.command) || commands[0];
+      if (initialCmd) {
+        item.command = initialCmd.id;
+        cmdSelect.value = initialCmd.id;
+      }
+
+      // 3. Valeur numérique (si nécessaire)
       const floatInput = document.createElement("input");
       floatInput.type = "number";
       floatInput.step = "any";
       floatInput.className = "option-input binding-float";
-      floatInput.setAttribute("aria-label", "Valeur décimale");
+      floatInput.setAttribute("aria-label", "Valeur");
 
       let lastValidFloat = 0;
 
@@ -367,12 +429,13 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
         commit(true);
       });
 
+      // 4. Supprimer
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
       removeBtn.className = "binding-remove";
       removeBtn.textContent = "×";
       removeBtn.title = "Supprimer";
-      removeBtn.setAttribute("aria-label", "Supprimer cette commande");
+      removeBtn.setAttribute("aria-label", "Supprimer ce raccourci");
       removeBtn.addEventListener("click", () => {
         stopCapture();
         items.splice(index, 1);
@@ -380,7 +443,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
         commit(true);
       });
 
-      row.append(cmdSelect, keyBtn, floatInput, removeBtn);
+      row.append(keyBtn, arrow, cmdSelect, floatInput, removeBtn);
       listEl.appendChild(row);
     });
   };
@@ -393,9 +456,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
 
     const closeModal = () => {
       document.removeEventListener("keydown", onModalKeyDown, true);
-      if (modal.parentNode) {
-        modal.parentNode.removeChild(modal);
-      }
+      if (modal.parentNode) modal.parentNode.removeChild(modal);
     };
 
     const onModalKeyDown = (e) => {
@@ -412,7 +473,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
     modalContent.className = "command-modal";
 
     const modalTitle = document.createElement("h3");
-    modalTitle.textContent = "Sélectionnez une commande";
+    modalTitle.textContent = "Choisissez une action";
     modalTitle.className = "command-modal-title";
 
     const categoryList = document.createElement("div");
@@ -474,9 +535,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
     closeBtn.addEventListener("click", closeModal);
 
     modal.addEventListener("click", (e) => {
-      if (e.target === modal) {
-        closeModal();
-      }
+      if (e.target === modal) closeModal();
     });
 
     modalContent.append(modalTitle, categoryList, closeBtn);
@@ -485,7 +544,7 @@ function createCommandListField(toolId, field, value, meta, onValueChange, onRes
   });
 
   renderRows();
-  block.append(blockHeader, listEl, warningEl);
+  block.append(blockHeader, listEl, warningEl, addBtn);
   return block;
 }
 
@@ -506,7 +565,7 @@ function createFieldControl(toolId, field, value, meta, onValueChange, onResetFi
 
     const label = document.createElement("span");
     label.className = "option-label";
-    label.textContent = field.label;
+    label.textContent = "Cibler un type d'image (vide = toutes)";
     labelWrap.appendChild(label);
 
     const badge = createSourceBadge(meta.source);
@@ -523,7 +582,7 @@ function createFieldControl(toolId, field, value, meta, onValueChange, onResetFi
     const input = document.createElement("input");
     input.type = "text";
     input.className = "option-input picker-input";
-    input.placeholder = field.placeholder || "";
+    input.placeholder = "Toutes les images";
     input.value = String(value ?? "");
 
     input.addEventListener("input", () => {
@@ -535,9 +594,9 @@ function createFieldControl(toolId, field, value, meta, onValueChange, onResetFi
 
     const pickBtn = document.createElement("button");
     pickBtn.type = "button";
-    pickBtn.className = "btn-add";
-    pickBtn.textContent = "🎯 Sélectionner";
-    pickBtn.title = "Cliquer sur une image de la page pour récupérer sa classe";
+    pickBtn.className = "btn-pick";
+    pickBtn.textContent = "🎯 Choisir";
+    pickBtn.title = "Cliquer sur une image de la page pour la cibler";
 
     pickBtn.addEventListener("click", async () => {
       try {
@@ -647,11 +706,11 @@ function createScopeBar(currentScope, onScopeChange) {
   const bar = document.createElement("div");
   bar.className = "scope-bar";
   bar.setAttribute("role", "group");
-  bar.setAttribute("aria-label", "Couche d'enregistrement");
+  bar.setAttribute("aria-label", "Où enregistrer les réglages");
 
   const scopes = [
-    { id: "sync", label: "☁️ Sync (site)" },
-    { id: "local", label: "💻 Local (cet appareil)" }
+    { id: "sync", icon: "☁", label: "Mon compte", title: "Synchronisé sur tous vos appareils" },
+    { id: "local", icon: "💻", label: "Juste ce PC", title: "Uniquement sur cet ordinateur (prioritaire)" }
   ];
 
   for (const s of scopes) {
@@ -659,7 +718,17 @@ function createScopeBar(currentScope, onScopeChange) {
     btn.type = "button";
     btn.className = "scope-btn" + (currentScope === s.id ? " is-active" : "");
     btn.dataset.scope = s.id;
-    btn.textContent = s.label;
+    btn.title = s.title;
+
+    const icon = document.createElement("span");
+    icon.className = "img-placeholder";
+    icon.textContent = s.icon;
+    icon.setAttribute("aria-hidden", "true");
+
+    const text = document.createElement("span");
+    text.textContent = s.label;
+
+    btn.append(icon, text);
     btn.addEventListener("click", () => {
       if (currentScope !== s.id) {
         onScopeChange(s.id);
@@ -703,6 +772,10 @@ function renderToolTabs(
   const selectTab = (toolId, focusTab = false) => {
     activeToolId = toolId;
     handlers.onActiveToolChange(toolId);
+
+    const activeTool = TOOL_DEFINITIONS.find((t) => t.id === activeToolId);
+    updateFooterMeta(activeTool);
+
     for (const entry of tabEntries) {
       const isSelected = entry.id === activeToolId;
       entry.tab.classList.toggle("is-active", isSelected);
@@ -716,11 +789,13 @@ function renderToolTabs(
   };
 
   for (const tool of TOOL_DEFINITIONS) {
+    const uiMeta = getToolUiMeta(tool);
     const toolConfig = config[tool.id];
     const toolSources = sources[tool.id] || {};
     const toolActiveLayer = activeLayer[tool.id] || {};
     const isInitialActive = tool.id === activeToolId;
 
+    // Onglet
     const tabBtn = document.createElement("button");
     tabBtn.type = "button";
     tabBtn.id = `tab-${tool.id}`;
@@ -733,15 +808,21 @@ function renderToolTabs(
     tabBtn.setAttribute("aria-controls", `panel-${tool.id}`);
     tabBtn.tabIndex = isInitialActive ? 0 : -1;
 
+    const tabIcon = document.createElement("span");
+    tabIcon.className = "img-placeholder tab-icon";
+    tabIcon.textContent = uiMeta.icon;
+    tabIcon.setAttribute("aria-hidden", "true");
+
+    const tabLabel = document.createElement("span");
+    tabLabel.textContent = uiMeta.shortName;
+
     const dot = document.createElement("span");
     dot.className = "tab-dot";
     dot.setAttribute("aria-hidden", "true");
 
-    const tabLabel = document.createElement("span");
-    tabLabel.textContent = tool.name;
+    tabBtn.append(tabIcon, tabLabel, dot);
 
-    tabBtn.append(dot, tabLabel);
-
+    // Panneau dédié (1 seul visible à la fois)
     const card = document.createElement("article");
     card.id = `panel-${tool.id}`;
     card.className = "tool-card" + (toolConfig.enabled ? " is-enabled" : "");
@@ -751,6 +832,15 @@ function renderToolTabs(
 
     const header = document.createElement("div");
     header.className = "tool-header";
+
+    const headerLeft = document.createElement("div");
+    headerLeft.className = "tool-header-left";
+
+    // Placeholder d'icône de l'outil
+    const iconBox = document.createElement("span");
+    iconBox.className = "img-placeholder tool-icon-box";
+    iconBox.textContent = uiMeta.icon;
+    iconBox.setAttribute("aria-hidden", "true");
 
     const info = document.createElement("div");
     info.className = "tool-info";
@@ -764,6 +854,7 @@ function renderToolTabs(
     desc.textContent = tool.description;
 
     info.append(title, desc);
+    headerLeft.append(iconBox, info);
 
     const headerActions = document.createElement("div");
     headerActions.className = "tool-header-actions";
@@ -788,7 +879,7 @@ function renderToolTabs(
 
     switchLabel.append(toggle, slider);
     headerActions.appendChild(switchLabel);
-    header.append(info, headerActions);
+    header.append(headerLeft, headerActions);
     card.appendChild(header);
 
     const fields = Array.isArray(tool.fields) ? tool.fields : [];
@@ -796,7 +887,7 @@ function renderToolTabs(
     if (fields.length > 0) {
       const disabledHint = document.createElement("p");
       disabledHint.className = "tool-disabled-hint";
-      disabledHint.textContent = "Activez cet outil pour configurer ses options sur ce site.";
+      disabledHint.textContent = "Désactivé sur ce site — activez l'interrupteur pour régler cet outil.";
       disabledHint.hidden = Boolean(toolConfig.enabled);
 
       const optionsBox = document.createElement("div");
@@ -849,6 +940,9 @@ function renderToolTabs(
     panelsContainer.appendChild(card);
     tabEntries.push({ id: tool.id, tab: tabBtn, panel: card });
   }
+
+  const initialTool = TOOL_DEFINITIONS.find((t) => t.id === activeToolId);
+  updateFooterMeta(initialTool);
 }
 
 (async () => {
@@ -860,29 +954,30 @@ function renderToolTabs(
       });
     }
 
-    const site = await getCurrentSiteHost();
+    const { host: site, favIconUrl } = await getCurrentSiteInfo();
     const urlEl = document.getElementById("pageUrl");
-    const headerEl = document.querySelector(".header");
+    const sitePillEl = document.getElementById("sitePill");
+    const scopeBarContainerEl = document.getElementById("scopeBarContainer");
     const toolsSectionEl = document.getElementById("toolsSection");
     const tabsBarEl = document.getElementById("tabsBar");
     const tabPanelsEl = document.getElementById("tabPanels");
 
     if (!site) {
-      if (urlEl) {
-        urlEl.textContent = "Page non prise en charge";
-      }
-      setError("Site indisponible : seules les pages http/https peuvent être configurées.");
+      if (urlEl) urlEl.textContent = "Page non gérée";
+      if (sitePillEl) sitePillEl.classList.add("is-invalid");
+      updateFooterMeta(null);
+      setError("Ouvrez un site web (http/https) pour utiliser Multitool.");
       return;
     }
 
     if (urlEl) {
       urlEl.textContent = site;
+      renderSiteFavicon(favIconUrl);
     }
 
     let currentScope = "sync";
     let activeToolId = null;
     let siteState = await getSiteState(site);
-    let scopeBarEl = null;
 
     const pendingTimers = new Map();
 
@@ -907,8 +1002,8 @@ function renderToolTabs(
               }
               setStatus(
                 currentScope === "local"
-                  ? "Enregistré en local"
-                  : "Configuration synchronisée"
+                  ? "Enregistré uniquement sur ce PC"
+                  : "Enregistré sur votre compte"
               );
             } catch (e) {
               setError(e?.message || String(e));
@@ -927,7 +1022,7 @@ function renderToolTabs(
             await resetSiteField(site, currentScope, toolId, fieldKey);
             siteState = await getSiteState(site);
             rerender();
-            setStatus("Valeur réinitialisée");
+            setStatus("Réglage réinitialisé");
           } catch (e) {
             setError(e?.message || String(e));
           }
@@ -936,18 +1031,14 @@ function renderToolTabs(
     };
 
     const mountScopeBar = () => {
-      if (!headerEl) return;
-      const nextBar = createScopeBar(currentScope, (nextScope) => {
-        currentScope = nextScope;
-        mountScopeBar();
-        rerender();
-      });
-      if (scopeBarEl && scopeBarEl.parentNode) {
-        scopeBarEl.parentNode.replaceChild(nextBar, scopeBarEl);
-      } else {
-        headerEl.appendChild(nextBar);
-      }
-      scopeBarEl = nextBar;
+      if (!scopeBarContainerEl) return;
+      scopeBarContainerEl.replaceChildren(
+        createScopeBar(currentScope, (nextScope) => {
+          currentScope = nextScope;
+          mountScopeBar();
+          rerender();
+        })
+      );
     };
 
     mountScopeBar();
@@ -957,6 +1048,6 @@ function renderToolTabs(
       toolsSectionEl.hidden = false;
     }
   } catch (e) {
-    setError("Erreur: " + (e && e.message ? e.message : String(e)));
+    setError("Erreur : " + (e && e.message ? e.message : String(e)));
   }
 })();

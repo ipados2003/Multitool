@@ -7,7 +7,32 @@ const {
   removeSiteConfig
 } = globalThis.MultitoolStorage;
 
-const globalToolsContainerEl = document.getElementById("globalToolsContainer");
+// Placeholders d'icônes (identiques à popup.js, faciles à remplacer par tes images)
+const TOOL_UI_META = {
+  videoControl: {
+    shortName: "Vidéo",
+    icon: "▶"
+  },
+  imageControl: {
+    shortName: "Images",
+    icon: "🖼"
+  }
+};
+
+function getToolUiMeta(tool) {
+  return (
+    TOOL_UI_META[tool.id] || {
+      shortName: tool.name,
+      icon: "★"
+    }
+  );
+}
+
+const versionTextEl = document.getElementById("versionText");
+const sidebarNavEl = document.getElementById("sidebarNav");
+const viewsContainerEl = document.getElementById("viewsContainer");
+const sitesViewEl = document.getElementById("view-sites");
+
 const bytesTextEl = document.getElementById("bytesText");
 const bytesBarEl = document.getElementById("bytesBar");
 const keysTextEl = document.getElementById("keysText");
@@ -21,8 +46,14 @@ const errorEl = document.getElementById("error");
 
 let allSites = [];
 let globalConfig = null;
+let activeViewId = TOOL_DEFINITIONS[0]?.id || "sites";
 let statusTimer = null;
 let globalSaveTimer = null;
+
+if (versionTextEl) {
+  const version = chrome.runtime?.getManifest?.()?.version || "1.0.0";
+  versionTextEl.textContent = `v${version} • Réglages généraux`;
+}
 
 function setStatus(message) {
   statusEl.textContent = message;
@@ -43,6 +74,77 @@ function applyBarLevel(barEl, pct) {
   barEl.style.width = `${pct}%`;
   barEl.classList.toggle("is-warning", pct >= 70 && pct < 90);
   barEl.classList.toggle("is-danger", pct >= 90);
+}
+
+// ===== NAVIGATION ENTRE VUES SÉPARÉES =====
+
+function selectView(viewId) {
+  activeViewId = viewId;
+
+  for (const btn of sidebarNavEl.querySelectorAll(".nav-btn")) {
+    const isSelected = btn.dataset.viewId === activeViewId;
+    btn.classList.toggle("is-active", isSelected);
+    btn.setAttribute("aria-current", isSelected ? "page" : "false");
+  }
+
+  for (const section of viewsContainerEl.querySelectorAll(".view-section")) {
+    section.hidden = section.dataset.viewId !== activeViewId;
+  }
+
+  if (sitesViewEl) {
+    sitesViewEl.hidden = activeViewId !== "sites";
+  }
+}
+
+function renderSidebarNav() {
+  sidebarNavEl.replaceChildren();
+
+  const defaultsLabel = document.createElement("p");
+  defaultsLabel.className = "nav-section-label";
+  defaultsLabel.textContent = "Réglages par défaut";
+  sidebarNavEl.appendChild(defaultsLabel);
+
+  for (const tool of TOOL_DEFINITIONS) {
+    const meta = getToolUiMeta(tool);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "nav-btn";
+    btn.dataset.viewId = tool.id;
+
+    const icon = document.createElement("span");
+    icon.className = "img-placeholder nav-icon";
+    icon.textContent = meta.icon;
+    icon.setAttribute("aria-hidden", "true");
+
+    const text = document.createElement("span");
+    text.textContent = meta.shortName;
+
+    btn.append(icon, text);
+    btn.addEventListener("click", () => selectView(tool.id));
+    sidebarNavEl.appendChild(btn);
+  }
+
+  const manageLabel = document.createElement("p");
+  manageLabel.className = "nav-section-label";
+  manageLabel.textContent = "Gestion";
+  sidebarNavEl.appendChild(manageLabel);
+
+  const sitesBtn = document.createElement("button");
+  sitesBtn.type = "button";
+  sitesBtn.className = "nav-btn";
+  sitesBtn.dataset.viewId = "sites";
+
+  const sitesIcon = document.createElement("span");
+  sitesIcon.className = "img-placeholder nav-icon";
+  sitesIcon.textContent = "🌐";
+  sitesIcon.setAttribute("aria-hidden", "true");
+
+  const sitesText = document.createElement("span");
+  sitesText.textContent = "Sites & Stockage";
+
+  sitesBtn.append(sitesIcon, sitesText);
+  sitesBtn.addEventListener("click", () => selectView("sites"));
+  sidebarNavEl.appendChild(sitesBtn);
 }
 
 // ===== ÉDITEUR DE CONFIGURATION GLOBALE =====
@@ -91,14 +193,8 @@ function createGlobalCommandListField(field, value, onValueChange) {
 
   const label = document.createElement("span");
   label.className = "option-label";
-  label.textContent = field.label;
-
-  const addBtn = document.createElement("button");
-  addBtn.type = "button";
-  addBtn.className = "btn-add";
-  addBtn.textContent = field.addLabel || "+ Ajouter";
-
-  header.append(label, addBtn);
+  label.textContent = "Raccourcis clavier par défaut";
+  header.appendChild(label);
 
   const listEl = document.createElement("div");
   listEl.className = "bindings-list";
@@ -106,6 +202,11 @@ function createGlobalCommandListField(field, value, onValueChange) {
   const warningEl = document.createElement("p");
   warningEl.className = "bindings-warning";
   warningEl.hidden = true;
+
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "btn-add-full";
+  addBtn.textContent = "+ Ajouter un raccourci";
 
   const groupCommandsByCategory = () => {
     const grouped = new Map();
@@ -145,7 +246,7 @@ function createGlobalCommandListField(field, value, onValueChange) {
     const duplicateKeys = getDuplicateKeys();
     if (duplicateKeys.size > 0) {
       const labels = Array.from(duplicateKeys).map(formatKeyLabel).join(", ");
-      warningEl.textContent = `Attention : touche en double (${labels}) — seule la première commande sera exécutée.`;
+      warningEl.textContent = `Attention : touche en double (${labels}) — seule la première action sera exécutée.`;
       warningEl.hidden = false;
     } else {
       warningEl.textContent = "";
@@ -155,7 +256,7 @@ function createGlobalCommandListField(field, value, onValueChange) {
     if (items.length === 0) {
       const empty = document.createElement("p");
       empty.className = "bindings-empty";
-      empty.textContent = "Aucun raccourci global configuré.";
+      empty.textContent = "Aucun raccourci par défaut configuré.";
       listEl.appendChild(empty);
       return;
     }
@@ -164,27 +265,7 @@ function createGlobalCommandListField(field, value, onValueChange) {
       const row = document.createElement("div");
       row.className = "binding-row";
 
-      const cmdSelect = document.createElement("select");
-      cmdSelect.className = "option-input binding-command";
-
-      for (const [category, cmds] of groupCommandsByCategory()) {
-        const optgroup = document.createElement("optgroup");
-        optgroup.label = category;
-        for (const cmd of cmds) {
-          const opt = document.createElement("option");
-          opt.value = cmd.id;
-          opt.textContent = cmd.label;
-          optgroup.appendChild(opt);
-        }
-        cmdSelect.appendChild(optgroup);
-      }
-
-      const initialCmd = commandsById.get(item.command) || commands[0];
-      if (initialCmd) {
-        item.command = initialCmd.id;
-        cmdSelect.value = initialCmd.id;
-      }
-
+      // 1. Touche clavier (à gauche comme dans la popup)
       const keyBtn = document.createElement("button");
       keyBtn.type = "button";
       keyBtn.className = "binding-key";
@@ -241,6 +322,34 @@ function createGlobalCommandListField(field, value, onValueChange) {
         };
       });
 
+      const arrow = document.createElement("span");
+      arrow.className = "binding-arrow";
+      arrow.textContent = "→";
+      arrow.setAttribute("aria-hidden", "true");
+
+      // 2. Action
+      const cmdSelect = document.createElement("select");
+      cmdSelect.className = "option-input binding-command";
+
+      for (const [category, cmds] of groupCommandsByCategory()) {
+        const optgroup = document.createElement("optgroup");
+        optgroup.label = category;
+        for (const cmd of cmds) {
+          const opt = document.createElement("option");
+          opt.value = cmd.id;
+          opt.textContent = cmd.label;
+          optgroup.appendChild(opt);
+        }
+        cmdSelect.appendChild(optgroup);
+      }
+
+      const initialCmd = commandsById.get(item.command) || commands[0];
+      if (initialCmd) {
+        item.command = initialCmd.id;
+        cmdSelect.value = initialCmd.id;
+      }
+
+      // 3. Valeur numérique
       const floatInput = document.createElement("input");
       floatInput.type = "number";
       floatInput.step = "any";
@@ -301,6 +410,7 @@ function createGlobalCommandListField(field, value, onValueChange) {
         commit(true);
       });
 
+      // 4. Supprimer
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
       removeBtn.className = "binding-remove";
@@ -313,7 +423,7 @@ function createGlobalCommandListField(field, value, onValueChange) {
         commit(true);
       });
 
-      row.append(cmdSelect, keyBtn, floatInput, removeBtn);
+      row.append(keyBtn, arrow, cmdSelect, floatInput, removeBtn);
       listEl.appendChild(row);
     });
   };
@@ -344,7 +454,7 @@ function createGlobalCommandListField(field, value, onValueChange) {
 
     const modalTitle = document.createElement("h3");
     modalTitle.className = "command-modal-title";
-    modalTitle.textContent = "Sélectionnez une commande";
+    modalTitle.textContent = "Choisissez une action";
 
     const categoryList = document.createElement("div");
     categoryList.className = "command-category-list";
@@ -414,7 +524,7 @@ function createGlobalCommandListField(field, value, onValueChange) {
   });
 
   renderRows();
-  block.append(header, listEl, warningEl);
+  block.append(header, listEl, warningEl, addBtn);
   return block;
 }
 
@@ -428,7 +538,8 @@ function createGlobalFieldControl(field, value, onValueChange) {
 
   const label = document.createElement("span");
   label.className = "option-label";
-  label.textContent = field.label;
+  label.textContent =
+    field.type === "classPicker" ? "Cibler un type d'image (vide = toutes)" : field.label;
 
   let control;
 
@@ -461,7 +572,8 @@ function createGlobalFieldControl(field, value, onValueChange) {
     if (field.max !== undefined) control.max = String(field.max);
     if (field.step !== undefined) control.step = String(field.step);
     if (field.maxLength !== undefined) control.maxLength = field.maxLength;
-    if (field.placeholder) control.placeholder = field.placeholder;
+    control.placeholder =
+      field.type === "classPicker" ? "Toutes les images" : field.placeholder || "";
     control.value = String(value ?? "");
 
     let lastValid = value;
@@ -497,7 +609,7 @@ function scheduleGlobalSave(immediate) {
     try {
       setError("");
       await saveGlobalConfig(globalConfig);
-      setStatus("Configuration globale enregistrée");
+      setStatus("Réglages généraux enregistrés sur votre compte");
       await loadStatsAndSites();
     } catch (err) {
       setError(err?.message || String(err));
@@ -511,28 +623,50 @@ function scheduleGlobalSave(immediate) {
   }
 }
 
-function renderGlobalEditor() {
-  globalToolsContainerEl.replaceChildren();
+function renderToolViews() {
+  viewsContainerEl.replaceChildren();
 
   for (const tool of TOOL_DEFINITIONS) {
-    const box = document.createElement("div");
-    box.className = "global-tool-box";
+    const meta = getToolUiMeta(tool);
+    const section = document.createElement("section");
+    section.className = "view-section";
+    section.dataset.viewId = tool.id;
+    section.hidden = tool.id !== activeViewId;
 
-    const header = document.createElement("div");
-    header.className = "global-tool-header";
+    const header = document.createElement("header");
+    header.className = "view-header";
 
-    const title = document.createElement("h3");
-    title.className = "global-tool-title";
+    const headerLeft = document.createElement("div");
+    headerLeft.className = "view-header-left";
+
+    const icon = document.createElement("span");
+    icon.className = "img-placeholder view-icon";
+    icon.textContent = meta.icon;
+    icon.setAttribute("aria-hidden", "true");
+
+    const titleWrap = document.createElement("div");
+    const title = document.createElement("h2");
+    title.className = "view-title";
     title.textContent = tool.name;
 
     const desc = document.createElement("p");
-    desc.className = "global-tool-desc";
+    desc.className = "view-desc";
     desc.textContent = tool.description;
 
-    header.append(title, desc);
+    titleWrap.append(title, desc);
+    headerLeft.append(icon, titleWrap);
+    header.appendChild(headerLeft);
 
-    const fieldsBox = document.createElement("div");
-    fieldsBox.className = "global-tool-fields";
+    const banner = document.createElement("div");
+    banner.className = "info-banner";
+    banner.textContent =
+      "☁ Ces réglages sont synchronisés sur votre compte et s'appliquent automatiquement à tous les sites où vous activez cet outil (sauf personnalisation sur un site précis).";
+
+    const card = document.createElement("div");
+    card.className = "card";
+
+    const fieldsList = document.createElement("div");
+    fieldsList.className = "fields-list";
 
     const toolConfig = globalConfig[tool.id];
 
@@ -541,15 +675,16 @@ function renderGlobalEditor() {
         toolConfig[key] = nextVal;
         scheduleGlobalSave(immediate);
       });
-      fieldsBox.appendChild(row);
+      fieldsList.appendChild(row);
     }
 
-    box.append(header, fieldsBox);
-    globalToolsContainerEl.appendChild(box);
+    card.appendChild(fieldsList);
+    section.append(header, banner, card);
+    viewsContainerEl.appendChild(section);
   }
 }
 
-// ===== MONITORING & GESTIONNAIRE DE SITES =====
+// ===== SITES & STOCKAGE =====
 
 function renderSites() {
   const query = (searchInputEl.value || "").trim().toLowerCase();
@@ -565,7 +700,7 @@ function renderSites() {
     empty.className = "empty-state";
     empty.textContent = query
       ? "Aucun site ne correspond à votre recherche."
-      : "Aucun site enregistré.";
+      : "Aucun site enregistré pour le moment.";
     sitesListEl.appendChild(empty);
     return;
   }
@@ -587,13 +722,13 @@ function renderSites() {
     if (entry.hasSync) {
       const pill = document.createElement("span");
       pill.className = "scope-pill is-sync";
-      pill.textContent = "Sync";
+      pill.textContent = "☁ Mon compte";
       hostRow.appendChild(pill);
     }
     if (entry.hasLocal) {
       const pill = document.createElement("span");
       pill.className = "scope-pill is-local";
-      pill.textContent = "Local";
+      pill.textContent = "💻 Juste ce PC";
       hostRow.appendChild(pill);
     }
 
@@ -602,7 +737,7 @@ function renderSites() {
     toolsEl.textContent =
       entry.enabledTools.length > 0
         ? `Actifs : ${entry.enabledTools.join(", ")}`
-        : "Surcharges enregistrées (aucun outil actif)";
+        : "Réglages personnalisés enregistrés (aucun outil actif)";
 
     info.append(hostRow, toolsEl);
 
@@ -614,7 +749,7 @@ function renderSites() {
       try {
         setError("");
         await removeSiteConfig(entry.host);
-        setStatus(`Configuration supprimée pour ${entry.host}`);
+        setStatus(`Réglages supprimés pour ${entry.host}`);
         await loadStatsAndSites();
       } catch (err) {
         setError(err?.message || String(err));
@@ -653,7 +788,9 @@ async function loadAll() {
   try {
     setError("");
     globalConfig = await getGlobalConfig();
-    renderGlobalEditor();
+    renderSidebarNav();
+    renderToolViews();
+    selectView(activeViewId);
     await loadStatsAndSites();
   } catch (err) {
     setError(err?.message || String(err));
