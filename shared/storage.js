@@ -11,11 +11,30 @@
   } = globalThis.MultitoolShared;
 
   const CURRENT_SCHEMA_VERSION = 2;
+  const MIGRATION_FLAG_KEY = "meta:v2_migrated";
   const SYNC_MAX_BYTES = chrome.storage.sync.QUOTA_BYTES || 102400;
   const SYNC_MAX_KEYS = chrome.storage.sync.MAX_ITEMS || 512;
 
+  const hostWriteQueues = new Map();
+
   function getLocalVolumeKey(host) {
     return `vol:${host}`;
+  }
+
+  /**
+   * Sérialise les écritures par domaine pour éviter qu'une écriture
+   * simultanée n'écrase un autre champ modifié au même instant.
+   */
+  function enqueueHostWrite(host, task) {
+    const prev = hostWriteQueues.get(host) || Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    const tracked = next.finally(() => {
+      if (hostWriteQueues.get(host) === tracked) {
+        hostWriteQueues.delete(host);
+      }
+    });
+    hostWriteQueues.set(host, tracked);
+    return next;
   }
 
   // ===== 1. VERSIONING & MIGRATION =====
@@ -42,45 +61,57 @@
   }
 
   /**
-   * Si l'utilisateur avait des anciens modèles `global_template:<toolId>` (v1)
-   * et pas encore de `global:config` (v2), on les récupère automatiquement.
+   * Migre une seule fois les anciens modèles `global_template:<toolId>` (v1)
+   * vers `global:config` (v2) puis supprime les clés legacy pour libérer le quota.
    */
+  async function migrateLegacyGlobalOnce() {
+    const flagRes = await chrome.storage.local.get(MIGRATION_FLAG_KEY);
+    if (flagRes[MIGRATION_FLAG_KEY]) return null;
+
+    const legacyKeys = TOOL_DEFINITIONS.map((t) => getGlobalStorageKey(t.id));
+    const legacyRes = await chrome.storage.sync.get(legacyKeys);
+    const foundKeys = [];
+    const migrated = {};
+
+    for (const tool of TOOL_DEFINITIONS) {
+      const key = getGlobalStorageKey(tool.id);
+      if (!(key in legacyRes)) continue;
+      foundKeys.push(key);
+
+      const legacyVal = legacyRes[key];
+      if (Array.isArray(legacyVal) && legacyVal.length > 0) {
+        const listField = (tool.fields || []).find((f) => f.type === "commandList");
+        if (listField) {
+          migrated[tool.id] = { [listField.key]: legacyVal };
+        }
+      }
+    }
+
+    let migratedGlobal = null;
+    if (foundKeys.length > 0) {
+      const cleanGlobal = migrateGlobalLayer(migrated);
+      if (Object.keys(cleanGlobal).length > 0) {
+        await withSyncRetry(() =>
+          chrome.storage.sync.set({
+            [getGlobalConfigKey()]: { ...cleanGlobal, v: CURRENT_SCHEMA_VERSION }
+          })
+        );
+        migratedGlobal = cleanGlobal;
+      }
+      await withSyncRetry(() => chrome.storage.sync.remove(foundKeys));
+    }
+
+    await chrome.storage.local.set({ [MIGRATION_FLAG_KEY]: true });
+    return migratedGlobal;
+  }
+
   async function readRawGlobalConfig() {
     const globalKey = getGlobalConfigKey();
     const res = await chrome.storage.sync.get(globalKey);
     if (res[globalKey]) {
       return res[globalKey];
     }
-
-    const legacyKeys = TOOL_DEFINITIONS.map((t) => getGlobalStorageKey(t.id));
-    const legacyRes = await chrome.storage.sync.get(legacyKeys);
-    const migrated = {};
-    let hasLegacy = false;
-
-    for (const tool of TOOL_DEFINITIONS) {
-      const legacyVal = legacyRes[getGlobalStorageKey(tool.id)];
-      if (Array.isArray(legacyVal) && legacyVal.length > 0) {
-        const listField = (tool.fields || []).find((f) => f.type === "commandList");
-        if (listField) {
-          migrated[tool.id] = { [listField.key]: legacyVal };
-          hasLegacy = true;
-        }
-      }
-    }
-
-    if (hasLegacy) {
-      const cleanGlobal = migrateGlobalLayer(migrated);
-      if (Object.keys(cleanGlobal).length > 0) {
-        await withSyncRetry(() =>
-          chrome.storage.sync.set({
-            [globalKey]: { ...cleanGlobal, v: CURRENT_SCHEMA_VERSION }
-          })
-        );
-        return cleanGlobal;
-      }
-    }
-
-    return null;
+    return migrateLegacyGlobalOnce();
   }
 
   // ===== 2. GESTION DES ERREURS DE QUOTA & RETRY =====
@@ -146,15 +177,10 @@
     return normalizeLayerConfig(diff, { allowEnabled: false });
   }
 
-  async function getGlobalState() {
+  async function getGlobalConfig() {
     const rawGlobal = await readRawGlobalConfig();
     const globalLayer = migrateGlobalLayer(rawGlobal);
-    return resolveCascadeConfig(globalLayer, null, null);
-  }
-
-  async function getGlobalConfig() {
-    const state = await getGlobalState();
-    return state.config;
+    return resolveCascadeConfig(globalLayer, null, null).config;
   }
 
   async function saveGlobalConfig(config) {
@@ -198,15 +224,16 @@
   }
 
   async function getSiteState(host) {
+    const globalKey = getGlobalConfigKey();
     const siteKey = getSiteStorageKey(host);
     const localKey = getLocalSiteStorageKey(host);
 
-    const [rawGlobal, syncRes, localRes] = await Promise.all([
-      readRawGlobalConfig(),
-      chrome.storage.sync.get(siteKey),
+    const [syncRes, localRes] = await Promise.all([
+      chrome.storage.sync.get([globalKey, siteKey]),
       chrome.storage.local.get(localKey)
     ]);
 
+    const rawGlobal = syncRes[globalKey] ?? (await migrateLegacyGlobalOnce());
     const globalLayer = migrateGlobalLayer(rawGlobal);
     const siteSyncLayer = migrateSiteLayer(syncRes[siteKey]);
     const siteLocalLayer = migrateSiteLayer(localRes[localKey]);
@@ -219,7 +246,7 @@
     return state.config;
   }
 
-  async function saveSiteLayer(host, scope, rawLayer) {
+  async function saveSiteLayerUnlocked(host, scope, rawLayer) {
     const cleaned = cleanLayerForSave(rawLayer, scope);
     const isEmpty = Object.keys(cleaned).length === 0;
 
@@ -249,45 +276,55 @@
     return { removed: false };
   }
 
-  async function setSiteField(host, scope, toolId, fieldKey, value) {
-    const state = await getSiteState(host);
-    const targetLayer =
-      scope === "local" ? { ...state.layers.siteLocal } : { ...state.layers.siteSync };
-
-    targetLayer[toolId] = {
-      ...(targetLayer[toolId] || {}),
-      [fieldKey]: value
-    };
-
-    return saveSiteLayer(host, scope, targetLayer);
+  function saveSiteLayer(host, scope, rawLayer) {
+    return enqueueHostWrite(host, () => saveSiteLayerUnlocked(host, scope, rawLayer));
   }
 
-  async function resetSiteField(host, scope, toolId, fieldKey) {
-    const state = await getSiteState(host);
-    const targetLayer =
-      scope === "local" ? { ...state.layers.siteLocal } : { ...state.layers.siteSync };
+  function setSiteField(host, scope, toolId, fieldKey, value) {
+    return enqueueHostWrite(host, async () => {
+      const state = await getSiteState(host);
+      const targetLayer =
+        scope === "local" ? { ...state.layers.siteLocal } : { ...state.layers.siteSync };
 
-    if (targetLayer[toolId] && fieldKey in targetLayer[toolId]) {
-      const nextTool = { ...targetLayer[toolId] };
-      delete nextTool[fieldKey];
-      if (Object.keys(nextTool).length > 0) {
-        targetLayer[toolId] = nextTool;
-      } else {
-        delete targetLayer[toolId];
+      targetLayer[toolId] = {
+        ...(targetLayer[toolId] || {}),
+        [fieldKey]: value
+      };
+
+      return saveSiteLayerUnlocked(host, scope, targetLayer);
+    });
+  }
+
+  function resetSiteField(host, scope, toolId, fieldKey) {
+    return enqueueHostWrite(host, async () => {
+      const state = await getSiteState(host);
+      const targetLayer =
+        scope === "local" ? { ...state.layers.siteLocal } : { ...state.layers.siteSync };
+
+      if (targetLayer[toolId] && fieldKey in targetLayer[toolId]) {
+        const nextTool = { ...targetLayer[toolId] };
+        delete nextTool[fieldKey];
+        if (Object.keys(nextTool).length > 0) {
+          targetLayer[toolId] = nextTool;
+        } else {
+          delete targetLayer[toolId];
+        }
       }
-    }
 
-    return saveSiteLayer(host, scope, targetLayer);
+      return saveSiteLayerUnlocked(host, scope, targetLayer);
+    });
   }
 
-  async function removeSiteConfig(host) {
-    const siteKey = getSiteStorageKey(host);
-    const localKey = getLocalSiteStorageKey(host);
+  function removeSiteConfig(host) {
+    return enqueueHostWrite(host, async () => {
+      const siteKey = getSiteStorageKey(host);
+      const localKey = getLocalSiteStorageKey(host);
 
-    await Promise.all([
-      withSyncRetry(() => chrome.storage.sync.remove(siteKey)),
-      chrome.storage.local.remove([localKey, getLocalVolumeKey(host)])
-    ]);
+      await Promise.all([
+        withSyncRetry(() => chrome.storage.sync.remove(siteKey)),
+        chrome.storage.local.remove([localKey, getLocalVolumeKey(host)])
+      ]);
+    });
   }
 
   function onSiteConfigChanged(host, callback) {
@@ -399,8 +436,6 @@
   }
 
   globalThis.MultitoolStorage = {
-    CURRENT_SCHEMA_VERSION,
-    getGlobalState,
     getGlobalConfig,
     saveGlobalConfig,
     getSiteState,

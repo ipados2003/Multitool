@@ -13,7 +13,6 @@
           key: "bindings",
           label: "Raccourcis clavier",
           type: "commandList",
-          addLabel: "+ Ajouter",
           commands: [
             {
               id: "togglePlay",
@@ -234,7 +233,7 @@
     return `local_site:${host}`;
   }
 
-  // Conservé pour la migration des anciens modèles globaux (v1 -> v2)
+  // Conservé pour la migration ponctuelle des anciens modèles globaux (v1 -> v2)
   function getGlobalStorageKey(toolId) {
     return `global_template:${toolId}`;
   }
@@ -442,22 +441,6 @@
     };
   }
 
-  function mergeSiteConfig(rawConfig) {
-    return resolveCascadeConfig(null, rawConfig, null).config;
-  }
-
-  function hasConfiguredOptions(toolOptions, toolDef) {
-    if (!toolOptions || typeof toolOptions !== "object") return false;
-    const defaults = toolDef.defaultOptions || {};
-    for (const field of toolDef.fields || []) {
-      const val = toolOptions[field.key];
-      if (!isEqualFieldValue(val, defaults[field.key], field.type)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   globalThis.MultitoolShared = {
     TOOL_DEFINITIONS,
     getTopLevelHost,
@@ -470,8 +453,6 @@
     normalizeFieldValue,
     isEqualFieldValue,
     normalizeLayerConfig,
-    resolveCascadeConfig,
-    mergeSiteConfig,
-    hasConfiguredOptions
+    resolveCascadeConfig
   };
 })();

@@ -148,7 +148,6 @@
     if (e.touches.length === 1) {
       const t = e.touches[0];
       const dist = Math.hypot(t.clientX - touchStartInfo.x, t.clientY - touchStartInfo.y);
-      // Mouvement significatif (> 25px) : c'est un glisser/scroll manuel, pas un tap
       if (dist > 25) {
         touchStartInfo = null;
       }
@@ -166,7 +165,7 @@
     if (!t) return;
 
     const dist = Math.hypot(t.clientX - info.x, t.clientY - info.y);
-    if (dist > 25) return; // Glisser/scroll manuel, ignorer
+    if (dist > 25) return;
 
     const target = findImageOrCanvas(e) || info.target;
     if (!target) return;
@@ -183,7 +182,6 @@
   function handleMouseDown(e) {
     if (pickerActive) return;
     if (e.button !== 0) return;
-    // Si c'est un événement de souris émulé juste après un tap tactile, on ignore
     if (Date.now() - lastTouchScrollTime < 700) return;
 
     const target = findImageOrCanvas(e);
@@ -207,7 +205,6 @@
     const target = findImageOrCanvas(e);
     if (!target || target !== info.target) return;
 
-    // Si la souris a bougé de plus de 10px, c'est un glisser/sélection : on n'agit pas
     const moveDist = Math.hypot(e.clientX - info.x, e.clientY - info.y);
     if (moveDist > 10) return;
 
@@ -413,8 +410,8 @@
     mouseDownInfo = null;
     touchStartInfo = null;
 
-    const scopeLabel = pickerScope === "local" ? "Local" : "Sync";
-    showPickerBanner(`🎯 Cliquez sur une image (${scopeLabel}) pour récupérer sa classe (Échap pour annuler)`);
+    const scopeLabel = pickerScope === "local" ? "Juste ce PC" : "Mon compte";
+    showPickerBanner(`🎯 Cliquez sur une image (${scopeLabel}) pour la cibler (Échap pour annuler)`);
 
     document.addEventListener("mousemove", onPickerMouseMove, true);
     document.addEventListener("click", onPickerClick, true);
@@ -423,6 +420,7 @@
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.type === "MULTITOOL_START_IMAGE_PICKER") {
+      if (window !== window.top) return;
       startImagePicker(message.scope);
     }
   });

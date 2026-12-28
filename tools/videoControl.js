@@ -45,6 +45,7 @@
 
     clearTimeout(saveVolumeTimeout);
     saveVolumeTimeout = setTimeout(() => {
+      saveVolumeTimeout = null;
       saveLocalVolume(host, clamped).catch((err) => {
         console.warn("[Multitool:videoControl] Erreur sauvegarde volume local :", err);
       });
@@ -79,7 +80,6 @@
   }
 
   function getAllVideos() {
-    // Nettoyer les éléments détachés du DOM
     for (const v of allKnownVideos) {
       if (!v.isConnected) {
         allKnownVideos.delete(v);
@@ -92,7 +92,6 @@
     if (currentVideo && currentVideo.isConnected) {
       return currentVideo;
     }
-    // Fallback : première vidéo en lecture ou première vidéo connectée
     const all = getAllVideos();
     const playing = all.find((v) => !v.paused);
     return playing || all[0] || null;
@@ -108,7 +107,6 @@
     allKnownVideos.add(video);
     videoInitUntil.set(video, Date.now() + 1000);
 
-    // Appliquer le volume persistant uniquement s'il n'est pas null
     if (Number.isFinite(localVolume)) {
       applyVolumeToVideo(video, localVolume);
     }
@@ -258,7 +256,6 @@
       }
     },
     update(options) {
-      const prevVolume = currentOptions?.persistentVolume;
       currentOptions = { ...options };
 
       if (!observerActive) {
@@ -267,13 +264,11 @@
       if (!keyboardListenerActive) {
         startKeyboardListener();
       }
-
-      if (Number.isFinite(currentOptions.persistentVolume) && currentOptions.persistentVolume !== prevVolume) {
-        applyPersistentVolumeToAllVideos(currentOptions.persistentVolume);
-      }
     },
     disable() {
       currentOptions = null;
+      clearTimeout(saveVolumeTimeout);
+      saveVolumeTimeout = null;
       console.debug("[Multitool:videoControl] Désactivé");
 
       stopObserver();
@@ -537,24 +532,6 @@
       } catch (err) {
         console.warn("[Multitool:videoControl] Erreur Picture-in-Picture :", err);
       }
-    },
-
-    // ===== MÉTHODES UTILITAIRES =====
-
-    savePersistentVolume(volume) {
-      savePersistentVolume(volume);
-    },
-
-    applyPersistentVolumeToVideos(volume) {
-      applyPersistentVolumeToAllVideos(volume);
-    },
-
-    findAllVideos() {
-      return getAllVideos();
-    },
-
-    getCurrentVideo() {
-      return getCurrentVideo();
     }
   };
 })();
