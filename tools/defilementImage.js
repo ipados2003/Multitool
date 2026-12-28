@@ -257,23 +257,23 @@
 
   // ===== REGISTRE DE L'OUTIL =====
 
-  registry.imageControl = {
-    id: "imageControl",
+  registry.defilementImage = {
+    id: "defilementImage",
     enable(options) {
       currentOptions = { ...options };
-      console.debug("[Multitool:imageControl] Activé", currentOptions);
+      console.debug("[Multitool:defilementImage] Activé", currentOptions);
       startListeners();
     },
     update(options) {
       currentOptions = { ...options };
-      console.debug("[Multitool:imageControl] Options mises à jour", currentOptions);
+      console.debug("[Multitool:defilementImage] Options mises à jour", currentOptions);
       if (!listenersActive) {
         startListeners();
       }
     },
     disable() {
       currentOptions = null;
-      console.debug("[Multitool:imageControl] Désactivé");
+      console.debug("[Multitool:defilementImage] Désactivé");
       stopListeners();
     }
   };
@@ -388,10 +388,10 @@
       const { setSiteField } = globalThis.MultitoolStorage || {};
       const host = getTopLevelHost?.();
       if (host && typeof setSiteField === "function") {
-        await setSiteField(host, scopeToSave, "imageControl", "targetClass", classes);
+        await setSiteField(host, scopeToSave, "defilementImage", "targetClass", classes);
       }
     } catch (err) {
-      console.error("[Multitool:imageControl] Erreur sauvegarde classe cible :", err);
+      console.error("[Multitool:defilementImage] Erreur sauvegarde classe cible :", err);
     }
   }
 

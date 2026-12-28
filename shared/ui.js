@@ -6,7 +6,7 @@
       icon: "▶",
       viewLabel: "Vue Vidéo active"
     },
-    imageControl: {
+    defilementImage: {
       shortName: "Images",
       icon: "🖼",
       viewLabel: "Vue Images active"

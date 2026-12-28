@@ -18,7 +18,7 @@
         "shared/defaults.js",
         "shared/storage.js",
         "tools/videoControl.js",
-        "tools/imageControl.js",
+        "tools/defilementImage.js",
         "content.js"
       ]
     }

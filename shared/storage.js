@@ -4,14 +4,12 @@
     getGlobalConfigKey,
     getSiteStorageKey,
     getLocalSiteStorageKey,
-    getGlobalStorageKey,
     isEqualFieldValue,
     normalizeLayerConfig,
     resolveCascadeConfig
   } = globalThis.MultitoolShared;
 
   const CURRENT_SCHEMA_VERSION = 2;
-  const MIGRATION_FLAG_KEY = "meta:v2_migrated";
   const SYNC_MAX_BYTES = chrome.storage.sync.QUOTA_BYTES || 102400;
   const SYNC_MAX_KEYS = chrome.storage.sync.MAX_ITEMS || 512;
 
@@ -22,12 +20,22 @@
   }
 
   /**
-   * Sérialise les écritures par domaine pour éviter qu'une écriture
-   * simultanée n'écrase un autre champ modifié au même instant.
+   * Sérialise les écritures par domaine.
+   * Si aucune écriture n'est en cours, démarre la tâche de façon synchrone
+   * pour garantir l'envoi de l'ordre d'écriture avant fermeture de la popup.
    */
   function enqueueHostWrite(host, task) {
-    const prev = hostWriteQueues.get(host) || Promise.resolve();
-    const next = prev.catch(() => {}).then(task);
+    const prev = hostWriteQueues.get(host);
+    const next = prev
+      ? prev.catch(() => {}).then(task)
+      : (() => {
+          try {
+            return Promise.resolve(task());
+          } catch (err) {
+            return Promise.reject(err);
+          }
+        })();
+
     const tracked = next.finally(() => {
       if (hostWriteQueues.get(host) === tracked) {
         hostWriteQueues.delete(host);
@@ -37,84 +45,7 @@
     return next;
   }
 
-  // ===== 1. VERSIONING & MIGRATION =====
-
-  function migrateSiteLayer(rawLayer) {
-    if (!rawLayer || typeof rawLayer !== "object") return {};
-
-    const version = Number(rawLayer.v) || 0;
-    const migrated = { ...rawLayer };
-
-    if (version < 1) {
-      if (migrated.videoControl && "persistentVolume" in migrated.videoControl) {
-        const { persistentVolume, ...rest } = migrated.videoControl;
-        migrated.videoControl = rest;
-      }
-    }
-
-    return normalizeLayerConfig(migrated, { allowEnabled: true });
-  }
-
-  function migrateGlobalLayer(rawLayer) {
-    if (!rawLayer || typeof rawLayer !== "object") return {};
-    return normalizeLayerConfig(rawLayer, { allowEnabled: false });
-  }
-
-  /**
-   * Migre une seule fois les anciens modèles `global_template:<toolId>` (v1)
-   * vers `global:config` (v2) puis supprime les clés legacy pour libérer le quota.
-   */
-  async function migrateLegacyGlobalOnce() {
-    const flagRes = await chrome.storage.local.get(MIGRATION_FLAG_KEY);
-    if (flagRes[MIGRATION_FLAG_KEY]) return null;
-
-    const legacyKeys = TOOL_DEFINITIONS.map((t) => getGlobalStorageKey(t.id));
-    const legacyRes = await chrome.storage.sync.get(legacyKeys);
-    const foundKeys = [];
-    const migrated = {};
-
-    for (const tool of TOOL_DEFINITIONS) {
-      const key = getGlobalStorageKey(tool.id);
-      if (!(key in legacyRes)) continue;
-      foundKeys.push(key);
-
-      const legacyVal = legacyRes[key];
-      if (Array.isArray(legacyVal) && legacyVal.length > 0) {
-        const listField = (tool.fields || []).find((f) => f.type === "commandList");
-        if (listField) {
-          migrated[tool.id] = { [listField.key]: legacyVal };
-        }
-      }
-    }
-
-    let migratedGlobal = null;
-    if (foundKeys.length > 0) {
-      const cleanGlobal = migrateGlobalLayer(migrated);
-      if (Object.keys(cleanGlobal).length > 0) {
-        await withSyncRetry(() =>
-          chrome.storage.sync.set({
-            [getGlobalConfigKey()]: { ...cleanGlobal, v: CURRENT_SCHEMA_VERSION }
-          })
-        );
-        migratedGlobal = cleanGlobal;
-      }
-      await withSyncRetry(() => chrome.storage.sync.remove(foundKeys));
-    }
-
-    await chrome.storage.local.set({ [MIGRATION_FLAG_KEY]: true });
-    return migratedGlobal;
-  }
-
-  async function readRawGlobalConfig() {
-    const globalKey = getGlobalConfigKey();
-    const res = await chrome.storage.sync.get(globalKey);
-    if (res[globalKey]) {
-      return res[globalKey];
-    }
-    return migrateLegacyGlobalOnce();
-  }
-
-  // ===== 2. GESTION DES ERREURS DE QUOTA & RETRY =====
+  // ===== 1. GESTION DES ERREURS DE QUOTA & RETRY =====
 
   function formatStorageError(err) {
     const msg = err?.message || String(err);
@@ -149,7 +80,7 @@
     }
   }
 
-  // ===== 3. CONFIGURATION GLOBALE (SYNC) =====
+  // ===== 2. CONFIGURATION GLOBALE (SYNC) =====
 
   function buildGlobalDiff(config) {
     const diff = {};
@@ -178,8 +109,9 @@
   }
 
   async function getGlobalConfig() {
-    const rawGlobal = await readRawGlobalConfig();
-    const globalLayer = migrateGlobalLayer(rawGlobal);
+    const globalKey = getGlobalConfigKey();
+    const res = await chrome.storage.sync.get(globalKey);
+    const globalLayer = normalizeLayerConfig(res[globalKey], { allowEnabled: false });
     return resolveCascadeConfig(globalLayer, null, null).config;
   }
 
@@ -200,7 +132,7 @@
     return { removed: false };
   }
 
-  // ===== 4. CONFIGURATION PAR SITE (CASCADE SYNC + LOCAL) =====
+  // ===== 3. CONFIGURATION PAR SITE (CASCADE SYNC + LOCAL) =====
 
   function cleanLayerForSave(rawLayer, scope) {
     const normalized = normalizeLayerConfig(rawLayer, { allowEnabled: true });
@@ -233,12 +165,7 @@
       chrome.storage.local.get(localKey)
     ]);
 
-    const rawGlobal = syncRes[globalKey] ?? (await migrateLegacyGlobalOnce());
-    const globalLayer = migrateGlobalLayer(rawGlobal);
-    const siteSyncLayer = migrateSiteLayer(syncRes[siteKey]);
-    const siteLocalLayer = migrateSiteLayer(localRes[localKey]);
-
-    return resolveCascadeConfig(globalLayer, siteSyncLayer, siteLocalLayer);
+    return resolveCascadeConfig(syncRes[globalKey], syncRes[siteKey], localRes[localKey]);
   }
 
   async function getSiteConfig(host) {
@@ -350,7 +277,7 @@
     return () => chrome.storage.onChanged.removeListener(listener);
   }
 
-  // ===== 5. VOLUME VIDÉO PERSISTANT (LOCAL UNIQUEMENT) =====
+  // ===== 4. VOLUME VIDÉO PERSISTANT (LOCAL UNIQUEMENT) =====
 
   async function getLocalVolume(host) {
     if (!host) return null;
@@ -366,7 +293,7 @@
     await chrome.storage.local.set({ [getLocalVolumeKey(host)]: clamped });
   }
 
-  // ===== 6. MONITORING & GESTIONNAIRE DE SITES =====
+  // ===== 5. MONITORING & GESTIONNAIRE DE SITES =====
 
   async function getSyncStats() {
     const [bytesInUse, allData] = await Promise.all([
@@ -397,7 +324,7 @@
         host,
         hasSync: true,
         hasLocal: false,
-        syncLayer: migrateSiteLayer(value),
+        syncLayer: normalizeLayerConfig(value, { allowEnabled: true }),
         localLayer: {}
       });
     }
@@ -413,7 +340,7 @@
         localLayer: {}
       };
       existing.hasLocal = true;
-      existing.localLayer = migrateSiteLayer(value);
+      existing.localLayer = normalizeLayerConfig(value, { allowEnabled: true });
       hostsMap.set(host, existing);
     }
 

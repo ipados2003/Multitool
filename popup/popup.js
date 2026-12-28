@@ -1,5 +1,5 @@
 const { TOOL_DEFINITIONS } = globalThis.MultitoolShared;
-const { getSiteState, setSiteField, resetSiteField } = globalThis.MultitoolStorage;
+const { getSiteState, saveSiteLayer, setSiteField, resetSiteField } = globalThis.MultitoolStorage;
 const { getToolUiMeta, createCommandListField } = globalThis.MultitoolUI;
 
 async function getCurrentSiteInfo() {
@@ -116,6 +116,58 @@ function createResetButton(scope, onReset) {
   return btn;
 }
 
+function captureFocusState(container, pendingWrites, scope) {
+  const active = document.activeElement;
+  if (!active || !container || !container.contains(active)) return null;
+
+  const toolId = active.dataset?.toolId;
+  const fieldKey = active.dataset?.fieldKey;
+  if (!toolId || !fieldKey) return null;
+
+  const state = { toolId, fieldKey };
+  const isTextLike =
+    active.tagName === "INPUT" &&
+    (active.type === "text" || active.type === "number" || active.type === "search");
+
+  if (isTextLike) {
+    const timerKey = `${scope}:${toolId}:${fieldKey}`;
+    if (pendingWrites.has(timerKey)) {
+      state.liveValue = active.value;
+    }
+    if (active.type === "text" || active.type === "search") {
+      state.selectionStart = active.selectionStart;
+      state.selectionEnd = active.selectionEnd;
+    }
+  }
+
+  return state;
+}
+
+function restoreFocusState(container, state) {
+  if (!state || !container) return;
+
+  const selector = `[data-tool-id="${CSS.escape(state.toolId)}"][data-field-key="${CSS.escape(state.fieldKey)}"]`;
+  const el = container.querySelector(selector);
+  if (!el) return;
+
+  if (state.liveValue !== undefined) {
+    el.value = state.liveValue;
+  }
+
+  if (typeof el.focus === "function") {
+    el.focus({ preventScroll: true });
+  }
+
+  if (
+    state.selectionStart !== undefined &&
+    typeof el.setSelectionRange === "function"
+  ) {
+    try {
+      el.setSelectionRange(state.selectionStart, state.selectionEnd);
+    } catch {}
+  }
+}
+
 function createFieldControl(toolId, field, value, meta, onValueChange, onResetField) {
   if (field.type === "commandList") {
     return createCommandListField({
@@ -163,6 +215,8 @@ function createFieldControl(toolId, field, value, meta, onValueChange, onResetFi
     input.className = "option-input picker-input";
     input.placeholder = "Toutes les images";
     input.value = String(value ?? "");
+    input.dataset.toolId = toolId;
+    input.dataset.fieldKey = field.key;
 
     input.addEventListener("input", () => {
       onValueChange(field.key, input.value.trim(), false);
@@ -451,6 +505,8 @@ function renderToolTabs(
     const toggle = document.createElement("input");
     toggle.type = "checkbox";
     toggle.checked = Boolean(toolConfig.enabled);
+    toggle.dataset.toolId = tool.id;
+    toggle.dataset.fieldKey = "enabled";
     toggle.setAttribute("aria-label", `Activer ${tool.name}`);
 
     const slider = document.createElement("span");
@@ -559,22 +615,62 @@ function renderToolTabs(
     let activeToolId = null;
     let siteState = await getSiteState(site);
 
-    // Map<timerKey, { timer, flush }>
+    // Map<timerKey, { timer, writeScope, toolId, fieldKey, nextValue }>
     const pendingWrites = new Map();
 
     const flushPendingWrites = () => {
-      const entries = Array.from(pendingWrites.values());
-      pendingWrites.clear();
-      for (const entry of entries) {
+      if (pendingWrites.size === 0) return Promise.resolve();
+
+      const byScope = new Map();
+      for (const entry of pendingWrites.values()) {
         clearTimeout(entry.timer);
-        entry.flush();
+        if (!byScope.has(entry.writeScope)) {
+          byScope.set(entry.writeScope, []);
+        }
+        byScope.get(entry.writeScope).push(entry);
       }
+      pendingWrites.clear();
+
+      const promises = [];
+      for (const [scope, entries] of byScope) {
+        const baseLayer =
+          scope === "local" ? siteState.layers.siteLocal : siteState.layers.siteSync;
+        const nextLayer = { ...baseLayer };
+
+        for (const { toolId, fieldKey, nextValue } of entries) {
+          nextLayer[toolId] = {
+            ...(nextLayer[toolId] || {}),
+            [fieldKey]: nextValue
+          };
+        }
+
+        if (scope === "local") {
+          siteState.layers.siteLocal = nextLayer;
+        } else {
+          siteState.layers.siteSync = nextLayer;
+        }
+
+        promises.push(saveSiteLayer(site, scope, nextLayer));
+      }
+
+      return Promise.all(promises);
     };
 
-    window.addEventListener("pagehide", flushPendingWrites);
+    const flushOnClose = () => {
+      flushPendingWrites().catch(() => {});
+    };
+
+    window.addEventListener("pagehide", flushOnClose);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        flushOnClose();
+      }
+    });
 
     const rerender = () => {
       if (!tabsBarEl || !tabPanelsEl) return;
+      const focusState = captureFocusState(tabPanelsEl, pendingWrites, currentScope);
+
       renderToolTabs(tabsBarEl, tabPanelsEl, siteState, currentScope, activeToolId, {
         onActiveToolChange: (id) => {
           activeToolId = id;
@@ -591,12 +687,34 @@ function renderToolTabs(
           const doWrite = async () => {
             pendingWrites.delete(timerKey);
             clearError();
+
+            const prevLayer =
+              writeScope === "local" ? siteState.layers.siteLocal : siteState.layers.siteSync;
+            const prevSource = siteState.sources[toolId]?.[fieldKey];
+            const prevCanReset = Boolean(prevLayer[toolId] && fieldKey in prevLayer[toolId]);
+
             try {
+              if (immediate) {
+                await flushPendingWrites();
+              }
               await setSiteField(site, writeScope, toolId, fieldKey, nextValue);
               siteState = await getSiteState(site);
-              if (immediate) {
+
+              const nextLayer =
+                writeScope === "local" ? siteState.layers.siteLocal : siteState.layers.siteSync;
+              const nextSource = siteState.sources[toolId]?.[fieldKey];
+              const nextCanReset = Boolean(nextLayer[toolId] && fieldKey in nextLayer[toolId]);
+
+              const needsRerender =
+                fieldKey === "enabled" ||
+                prevSource !== nextSource ||
+                prevCanReset !== nextCanReset ||
+                (writeScope === "sync" && nextSource === "site-local");
+
+              if (needsRerender) {
                 rerender();
               }
+
               setStatus(
                 writeScope === "local"
                   ? "Enregistré juste sur ce PC"
@@ -611,7 +729,7 @@ function renderToolTabs(
             doWrite();
           } else {
             const timer = setTimeout(doWrite, 250);
-            pendingWrites.set(timerKey, { timer, flush: doWrite });
+            pendingWrites.set(timerKey, { timer, writeScope, toolId, fieldKey, nextValue });
           }
         },
         onFieldReset: async (toolId, fieldKey) => {
@@ -625,6 +743,7 @@ function renderToolTabs(
 
           clearError();
           try {
+            await flushPendingWrites();
             await resetSiteField(site, resetScope, toolId, fieldKey);
             siteState = await getSiteState(site);
             rerender();
@@ -634,15 +753,22 @@ function renderToolTabs(
           }
         }
       });
+
+      restoreFocusState(tabPanelsEl, focusState);
     };
 
     const mountScopeBar = () => {
       if (!scopeBarContainerEl) return;
       scopeBarContainerEl.replaceChildren(
-        createScopeBar(currentScope, (nextScope) => {
-          flushPendingWrites();
+        createScopeBar(currentScope, async (nextScope) => {
           currentScope = nextScope;
           mountScopeBar();
+          try {
+            await flushPendingWrites();
+            siteState = await getSiteState(site);
+          } catch (e) {
+            setError(e?.message || String(e));
+          }
           rerender();
         })
       );

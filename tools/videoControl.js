@@ -52,31 +52,22 @@
     }, 300);
   }
 
-  // --- Gestion de l'observeur et des vidéos ---
+  // --- Gestion de l'observeur et des vidéos (y compris Shadow DOM) ---
   let currentVideo = null;
   let detectedVideos = new WeakSet();
+  let observedRoots = new WeakSet();
   const videoInitUntil = new WeakMap();
   const allKnownVideos = new Set();
   let mutationObserver = null;
   let videoListenersController = null;
   let observerActive = false;
 
-  function findVideosInRoot(root) {
-    const list = [];
-    if (!root) return list;
-
-    if (root.tagName && root.tagName.toUpperCase() === "VIDEO") {
-      list.push(root);
-    }
-
-    if (typeof root.querySelectorAll === "function") {
-      const vids = root.querySelectorAll("video");
-      for (const v of vids) {
-        list.push(v);
-      }
-    }
-
-    return list;
+  function observeRoot(root) {
+    if (!root || !mutationObserver || observedRoots.has(root)) return;
+    observedRoots.add(root);
+    try {
+      mutationObserver.observe(root, { childList: true, subtree: true });
+    } catch {}
   }
 
   function getAllVideos() {
@@ -92,7 +83,12 @@
     if (currentVideo && currentVideo.isConnected) {
       return currentVideo;
     }
-    const all = getAllVideos();
+    let all = getAllVideos();
+    // Secours pour les lecteurs ayant attaché leur Shadow DOM tardivement
+    if (all.length === 0) {
+      scanForVideos(document);
+      all = getAllVideos();
+    }
     const playing = all.find((v) => !v.paused);
     return playing || all[0] || null;
   }
@@ -129,9 +125,29 @@
   }
 
   function scanForVideos(root = document) {
-    const videos = findVideosInRoot(root);
-    for (const v of videos) {
-      attachVideoListeners(v);
+    if (!root) return;
+
+    if (root.nodeType === Node.ELEMENT_NODE) {
+      if (root.tagName && root.tagName.toUpperCase() === "VIDEO") {
+        attachVideoListeners(root);
+      }
+      if (root.shadowRoot) {
+        observeRoot(root.shadowRoot);
+        scanForVideos(root.shadowRoot);
+      }
+    }
+
+    if (typeof root.querySelectorAll === "function") {
+      const elements = root.querySelectorAll("*");
+      for (const el of elements) {
+        if (el.tagName && el.tagName.toUpperCase() === "VIDEO") {
+          attachVideoListeners(el);
+        }
+        if (el.shadowRoot) {
+          observeRoot(el.shadowRoot);
+          scanForVideos(el.shadowRoot);
+        }
+      }
     }
   }
 
@@ -149,13 +165,14 @@
     if (observerActive) return;
 
     videoListenersController = new AbortController();
-    scanForVideos(document);
-
     mutationObserver = new MutationObserver(onMutations);
+
     const target = document.body || document.documentElement;
     if (target) {
-      mutationObserver.observe(target, { childList: true, subtree: true });
+      observeRoot(target);
     }
+
+    scanForVideos(document);
     observerActive = true;
   }
 
@@ -174,32 +191,55 @@
     currentVideo = null;
     allKnownVideos.clear();
     detectedVideos = new WeakSet();
+    observedRoots = new WeakSet();
   }
 
   // --- Gestion des événements clavier ---
   let keyboardListenerActive = false;
+
+  const NO_REPEAT_COMMANDS = new Set([
+    "togglePlay",
+    "toggleMute",
+    "toggleFullscreen",
+    "togglePip",
+    "toggleSpeed",
+    "resetSpeed",
+    "setVolume"
+  ]);
 
   function normalizeKey(key) {
     if (typeof key !== "string") return "";
     return key.length === 1 ? key.toLowerCase() : key;
   }
 
+  function isEditableElement(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    const tag = el.tagName ? el.tagName.toUpperCase() : "";
+    return (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      Boolean(el.isContentEditable)
+    );
+  }
+
   function isInputFocused(event) {
-    const target = event.target;
-    if (target) {
-      const tag = target.tagName ? target.tagName.toUpperCase() : "";
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
-        return true;
-      }
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    if (path.length > 0 && isEditableElement(path[0])) {
+      return true;
+    }
+
+    if (isEditableElement(event.target)) {
+      return true;
     }
 
     try {
-      const active = document.activeElement;
-      if (active && active !== document.body) {
-        const atag = active.tagName ? active.tagName.toUpperCase() : "";
-        if (atag === "INPUT" || atag === "TEXTAREA" || atag === "SELECT" || active.isContentEditable) {
-          return true;
-        }
+      let active = document.activeElement;
+      while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+        active = active.shadowRoot.activeElement;
+      }
+      if (active && active !== document.body && isEditableElement(active)) {
+        return true;
       }
     } catch {}
 
@@ -218,6 +258,12 @@
 
     const targetVideo = getCurrentVideo();
     if (!targetVideo) return;
+
+    if (event.repeat && NO_REPEAT_COMMANDS.has(matched.command)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
 
     registry.videoControl.executeCommand(matched.command, matched.value, targetVideo);
 
@@ -493,7 +539,9 @@
       const fullscreenElement = document.fullscreenElement || document.webkitFullscreenElement;
 
       if (!fullscreenElement) {
-        const container = target.closest(".html5-video-player") || target.parentElement || target;
+        const rootHost = target.getRootNode?.()?.host || null;
+        const container =
+          target.closest(".html5-video-player") || target.parentElement || rootHost || target;
         const request = container.requestFullscreen || container.webkitRequestFullscreen;
         if (request) {
           request.call(container).catch((err) => {

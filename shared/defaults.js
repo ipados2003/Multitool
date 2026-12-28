@@ -141,9 +141,9 @@
       ]
     },
     {
-      id: "imageControl",
-      name: "Contrôle des images",
-      description: "Personnalise les interactions et le contrôle des images.",
+      id: "defilementImage",
+      name: "Défilement sur images",
+      description: "Fait défiler la page en cliquant sur les images.",
       defaultOptions: {
         enabled: false,
         clickDirection: "leftUpRightDown",
@@ -231,11 +231,6 @@
 
   function getLocalSiteStorageKey(host) {
     return `local_site:${host}`;
-  }
-
-  // Conservé pour la migration ponctuelle des anciens modèles globaux (v1 -> v2)
-  function getGlobalStorageKey(toolId) {
-    return `global_template:${toolId}`;
   }
 
   function cloneValue(value) {
@@ -447,7 +442,6 @@
     getGlobalConfigKey,
     getSiteStorageKey,
     getLocalSiteStorageKey,
-    getGlobalStorageKey,
     cloneValue,
     createDefaultSiteConfig,
     normalizeFieldValue,
