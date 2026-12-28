@@ -1,10 +1,5 @@
-const {
-  TOOL_DEFINITIONS,
-  getSiteStorageKey,
-  getGlobalStorageKey,
-  hasConfiguredOptions,
-  mergeSiteConfig
-} = globalThis.MultitoolShared;
+const { TOOL_DEFINITIONS } = globalThis.MultitoolShared;
+const { getSiteState, setSiteField, resetSiteField } = globalThis.MultitoolStorage;
 
 async function getCurrentSiteHost() {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -50,36 +45,6 @@ function setStatus(message) {
   }
 }
 
-async function loadSiteConfig(siteKey) {
-  const result = await chrome.storage.sync.get(siteKey);
-  const rawConfig = result[siteKey];
-  return mergeSiteConfig(rawConfig);
-}
-
-function isDefaultSiteConfig(config) {
-  return TOOL_DEFINITIONS.every((tool) => {
-    const toolConfig = config?.[tool.id];
-    if (!toolConfig) return true;
-    return !toolConfig.enabled && !hasConfiguredOptions(toolConfig, tool);
-  });
-}
-
-async function saveSiteConfig(siteKey, config) {
-  if (isDefaultSiteConfig(config)) {
-    await chrome.storage.sync.remove(siteKey);
-    return;
-  }
-
-  if (config?.videoControl) {
-    const latest = await chrome.storage.sync.get(siteKey);
-    const latestVol = latest?.[siteKey]?.videoControl?.persistentVolume;
-    if (Number.isFinite(latestVol)) {
-      config.videoControl.persistentVolume = latestVol;
-    }
-  }
-  await chrome.storage.sync.set({ [siteKey]: config });
-}
-
 const IGNORED_CAPTURE_KEYS = new Set([
   "Shift",
   "Control",
@@ -111,7 +76,37 @@ function formatKeyLabel(key) {
   return key.length === 1 ? key.toUpperCase() : key;
 }
 
-function createCommandListField(toolId, field, value, onValueChange) {
+function createSourceBadge(source) {
+  if (source !== "site-sync" && source !== "site-local") return null;
+  const badge = document.createElement("span");
+  badge.className = "source-badge" + (source === "site-local" ? " is-local" : "");
+  badge.textContent = source === "site-local" ? "Local" : "Site";
+  badge.title =
+    source === "site-local"
+      ? "Personnalisé localement sur cet appareil"
+      : "Personnalisé pour ce site (Sync)";
+  return badge;
+}
+
+function createResetButton(scope, onReset) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn-reset";
+  btn.textContent = "↺";
+  btn.title =
+    scope === "local"
+      ? "Supprimer la surcharge locale"
+      : "Revenir à la valeur globale";
+  btn.setAttribute("aria-label", btn.title);
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onReset();
+  });
+  return btn;
+}
+
+function createCommandListField(toolId, field, value, meta, onValueChange, onResetField) {
   const commands = Array.isArray(field.commands) ? field.commands : [];
   const commandsById = new Map(commands.map((cmd) => [cmd.id, cmd]));
 
@@ -127,32 +122,31 @@ function createCommandListField(toolId, field, value, onValueChange) {
   const blockHeader = document.createElement("div");
   blockHeader.className = "option-block-header";
 
+  const labelWrap = document.createElement("span");
+  labelWrap.className = "option-label-wrap";
+
   const label = document.createElement("span");
   label.className = "option-label";
   label.textContent = field.label;
+  labelWrap.appendChild(label);
+
+  const badge = createSourceBadge(meta.source);
+  if (badge) labelWrap.appendChild(badge);
 
   const headerActions = document.createElement("div");
   headerActions.className = "block-header-actions";
 
-  const copyBtn = document.createElement("button");
-  copyBtn.type = "button";
-  copyBtn.className = "btn-header-action";
-  copyBtn.textContent = "📋 Copier";
-  copyBtn.title = "Enregistrer ces raccourcis comme modèle global synchronisé";
-
-  const pasteBtn = document.createElement("button");
-  pasteBtn.type = "button";
-  pasteBtn.className = "btn-header-action";
-  pasteBtn.textContent = "📥 Coller";
-  pasteBtn.title = "Coller les raccourcis depuis le modèle global synchronisé";
+  if (meta.canReset) {
+    headerActions.appendChild(createResetButton(meta.scope, () => onResetField(field.key)));
+  }
 
   const addBtn = document.createElement("button");
   addBtn.type = "button";
   addBtn.className = "btn-add";
   addBtn.textContent = field.addLabel || "+ Ajouter";
 
-  headerActions.append(copyBtn, pasteBtn, addBtn);
-  blockHeader.append(label, headerActions);
+  headerActions.appendChild(addBtn);
+  blockHeader.append(labelWrap, headerActions);
 
   const listEl = document.createElement("div");
   listEl.className = "bindings-list";
@@ -392,14 +386,7 @@ function createCommandListField(toolId, field, value, onValueChange) {
   };
 
   addBtn.addEventListener("click", () => {
-    const groupedCommands = new Map();
-    for (const cmd of commands) {
-      const category = cmd.category || "Autres";
-      if (!groupedCommands.has(category)) {
-        groupedCommands.set(category, []);
-      }
-      groupedCommands.get(category).push(cmd);
-    }
+    const groupedCommands = groupCommandsByCategory();
 
     const modal = document.createElement("div");
     modal.className = "command-modal-overlay";
@@ -497,59 +484,38 @@ function createCommandListField(toolId, field, value, onValueChange) {
     document.body.appendChild(modal);
   });
 
-  copyBtn.addEventListener("click", async () => {
-    try {
-      const templateKey = getGlobalStorageKey(toolId);
-      const toSave = items.map((item) => ({ ...item }));
-      await chrome.storage.sync.set({ [templateKey]: toSave });
-      setStatus("Raccourcis copiés dans le modèle synchronisé");
-    } catch (e) {
-      setError("Erreur lors de la copie : " + (e?.message || String(e)));
-    }
-  });
-
-  pasteBtn.addEventListener("click", async () => {
-    try {
-      const templateKey = getGlobalStorageKey(toolId);
-      const res = await chrome.storage.sync.get(templateKey);
-      const saved = res[templateKey];
-
-      if (!Array.isArray(saved) || saved.length === 0) {
-        setStatus("Aucun modèle enregistré pour cet outil");
-        return;
-      }
-
-      items.length = 0;
-      for (const entry of saved) {
-        if (entry && typeof entry === "object" && entry.command) {
-          items.push({ ...entry });
-        }
-      }
-
-      renderRows();
-      commit(true);
-      setStatus("Raccourcis collés depuis le modèle synchronisé");
-    } catch (e) {
-      setError("Erreur lors du collage : " + (e?.message || String(e)));
-    }
-  });
-
   renderRows();
   block.append(blockHeader, listEl, warningEl);
   return block;
 }
 
-function createFieldControl(toolId, field, value, onValueChange) {
+function createFieldControl(toolId, field, value, meta, onValueChange, onResetField) {
   if (field.type === "commandList") {
-    return createCommandListField(toolId, field, value, onValueChange);
+    return createCommandListField(toolId, field, value, meta, onValueChange, onResetField);
   }
+
   if (field.type === "classPicker") {
     const block = document.createElement("div");
     block.className = "option-block";
 
+    const header = document.createElement("div");
+    header.className = "option-block-header";
+
+    const labelWrap = document.createElement("span");
+    labelWrap.className = "option-label-wrap";
+
     const label = document.createElement("span");
     label.className = "option-label";
     label.textContent = field.label;
+    labelWrap.appendChild(label);
+
+    const badge = createSourceBadge(meta.source);
+    if (badge) labelWrap.appendChild(badge);
+
+    header.appendChild(labelWrap);
+    if (meta.canReset) {
+      header.appendChild(createResetButton(meta.scope, () => onResetField(field.key)));
+    }
 
     const controls = document.createElement("div");
     controls.className = "picker-row";
@@ -577,7 +543,10 @@ function createFieldControl(toolId, field, value, onValueChange) {
       try {
         const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         if (!tab?.id) return;
-        await chrome.tabs.sendMessage(tab.id, { type: "MULTITOOL_START_IMAGE_PICKER" });
+        await chrome.tabs.sendMessage(tab.id, {
+          type: "MULTITOOL_START_IMAGE_PICKER",
+          scope: meta.scope
+        });
         window.close();
       } catch {
         setError("Rechargez la page avant d'utiliser le sélecteur d'image.");
@@ -585,16 +554,23 @@ function createFieldControl(toolId, field, value, onValueChange) {
     });
 
     controls.append(input, pickBtn);
-    block.append(label, controls);
+    block.append(header, controls);
     return block;
   }
 
   const row = document.createElement("label");
   row.className = "option-row";
 
+  const labelWrap = document.createElement("span");
+  labelWrap.className = "option-label-wrap";
+
   const label = document.createElement("span");
   label.className = "option-label";
   label.textContent = field.label;
+  labelWrap.appendChild(label);
+
+  const badge = createSourceBadge(meta.source);
+  if (badge) labelWrap.appendChild(badge);
 
   let control;
 
@@ -655,22 +631,70 @@ function createFieldControl(toolId, field, value, onValueChange) {
   control.dataset.toolId = toolId;
   control.dataset.fieldKey = field.key;
 
-  row.append(label, control);
+  const controlWrap = document.createElement("span");
+  controlWrap.className = "option-control-wrap";
+  controlWrap.appendChild(control);
+
+  if (meta.canReset) {
+    controlWrap.appendChild(createResetButton(meta.scope, () => onResetField(field.key)));
+  }
+
+  row.append(labelWrap, controlWrap);
   return row;
 }
 
-function renderToolTabs(tabsBar, panelsContainer, config, onConfigUpdate) {
+function createScopeBar(currentScope, onScopeChange) {
+  const bar = document.createElement("div");
+  bar.className = "scope-bar";
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", "Couche d'enregistrement");
+
+  const scopes = [
+    { id: "sync", label: "☁️ Sync (site)" },
+    { id: "local", label: "💻 Local (cet appareil)" }
+  ];
+
+  for (const s of scopes) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "scope-btn" + (currentScope === s.id ? " is-active" : "");
+    btn.dataset.scope = s.id;
+    btn.textContent = s.label;
+    btn.addEventListener("click", () => {
+      if (currentScope !== s.id) {
+        onScopeChange(s.id);
+      }
+    });
+    bar.appendChild(btn);
+  }
+
+  return bar;
+}
+
+function renderToolTabs(
+  tabsBar,
+  panelsContainer,
+  siteState,
+  currentScope,
+  initialActiveToolId,
+  handlers
+) {
   tabsBar.replaceChildren();
   panelsContainer.replaceChildren();
 
   if (TOOL_DEFINITIONS.length === 0) return;
 
-  // Chercher le premier outil activé sur ce site
-  let activeToolId = TOOL_DEFINITIONS[0].id;
-  for (const tool of TOOL_DEFINITIONS) {
-    if (config[tool.id]?.enabled) {
-      activeToolId = tool.id;
-      break;
+  const { config, sources, layers } = siteState;
+  const activeLayer = currentScope === "local" ? layers.siteLocal : layers.siteSync;
+
+  let activeToolId = initialActiveToolId;
+  if (!activeToolId || !TOOL_DEFINITIONS.some((t) => t.id === activeToolId)) {
+    activeToolId = TOOL_DEFINITIONS[0].id;
+    for (const tool of TOOL_DEFINITIONS) {
+      if (config[tool.id]?.enabled) {
+        activeToolId = tool.id;
+        break;
+      }
     }
   }
 
@@ -678,6 +702,7 @@ function renderToolTabs(tabsBar, panelsContainer, config, onConfigUpdate) {
 
   const selectTab = (toolId, focusTab = false) => {
     activeToolId = toolId;
+    handlers.onActiveToolChange(toolId);
     for (const entry of tabEntries) {
       const isSelected = entry.id === activeToolId;
       entry.tab.classList.toggle("is-active", isSelected);
@@ -692,12 +717,17 @@ function renderToolTabs(tabsBar, panelsContainer, config, onConfigUpdate) {
 
   for (const tool of TOOL_DEFINITIONS) {
     const toolConfig = config[tool.id];
+    const toolSources = sources[tool.id] || {};
+    const toolActiveLayer = activeLayer[tool.id] || {};
     const isInitialActive = tool.id === activeToolId;
 
     const tabBtn = document.createElement("button");
     tabBtn.type = "button";
     tabBtn.id = `tab-${tool.id}`;
-    tabBtn.className = "tab-btn" + (toolConfig.enabled ? " is-enabled" : "") + (isInitialActive ? " is-active" : "");
+    tabBtn.className =
+      "tab-btn" +
+      (toolConfig.enabled ? " is-enabled" : "") +
+      (isInitialActive ? " is-active" : "");
     tabBtn.setAttribute("role", "tab");
     tabBtn.setAttribute("aria-selected", String(isInitialActive));
     tabBtn.setAttribute("aria-controls", `panel-${tool.id}`);
@@ -735,6 +765,15 @@ function renderToolTabs(tabsBar, panelsContainer, config, onConfigUpdate) {
 
     info.append(title, desc);
 
+    const headerActions = document.createElement("div");
+    headerActions.className = "tool-header-actions";
+
+    if (currentScope === "local" && "enabled" in toolActiveLayer) {
+      headerActions.appendChild(
+        createResetButton("local", () => handlers.onFieldReset(tool.id, "enabled"))
+      );
+    }
+
     const switchLabel = document.createElement("label");
     switchLabel.className = "switch";
 
@@ -748,85 +787,49 @@ function renderToolTabs(tabsBar, panelsContainer, config, onConfigUpdate) {
     slider.setAttribute("aria-hidden", "true");
 
     switchLabel.append(toggle, slider);
-    header.append(info, switchLabel);
+    headerActions.appendChild(switchLabel);
+    header.append(info, headerActions);
     card.appendChild(header);
 
     const fields = Array.isArray(tool.fields) ? tool.fields : [];
-    let disabledHint = null;
-    let optionsBox = null;
-
-    const fieldControlHolders = [];
 
     if (fields.length > 0) {
-      disabledHint = document.createElement("p");
+      const disabledHint = document.createElement("p");
       disabledHint.className = "tool-disabled-hint";
       disabledHint.textContent = "Activez cet outil pour configurer ses options sur ce site.";
       disabledHint.hidden = Boolean(toolConfig.enabled);
 
-      optionsBox = document.createElement("div");
+      const optionsBox = document.createElement("div");
       optionsBox.className = "tool-options";
       optionsBox.hidden = !toolConfig.enabled;
 
       for (const field of fields) {
+        const meta = {
+          scope: currentScope,
+          source: toolSources[field.key] || "default",
+          canReset: field.key in toolActiveLayer
+        };
+
         const controlRow = createFieldControl(
           tool.id,
           field,
           toolConfig[field.key],
+          meta,
           (key, nextValue, immediate) => {
-            toolConfig[key] = nextValue;
-            onConfigUpdate(immediate);
+            handlers.onFieldChange(tool.id, key, nextValue, immediate);
+          },
+          (key) => {
+            handlers.onFieldReset(tool.id, key);
           }
         );
-        fieldControlHolders.push({ field, controlRow });
         optionsBox.appendChild(controlRow);
       }
 
       card.append(disabledHint, optionsBox);
     }
 
-    toggle.addEventListener("change", async () => {
-      toolConfig.enabled = toggle.checked;
-      card.classList.toggle("is-enabled", toggle.checked);
-      tabBtn.classList.toggle("is-enabled", toggle.checked);
-      if (optionsBox) optionsBox.hidden = !toggle.checked;
-      if (disabledHint) disabledHint.hidden = toggle.checked;
-
-      // Lors de l'activation : si l'outil n'a aucune option configurée, on tente de récupérer le modèle synchronisé
-      if (toggle.checked && !hasConfiguredOptions(toolConfig, tool)) {
-        try {
-          const globalKey = getGlobalStorageKey(tool.id);
-          const res = await chrome.storage.sync.get(globalKey);
-          const template = res[globalKey];
-
-          if (Array.isArray(template) && template.length > 0) {
-            const listField = (tool.fields || []).find((f) => f.type === "commandList");
-            if (listField) {
-              toolConfig[listField.key] = template.map((item) => ({ ...item }));
-
-              // Rafraîchir l'affichage du champ de commandes
-              const holder = fieldControlHolders.find((h) => h.field.key === listField.key);
-              if (holder && optionsBox) {
-                const newRow = createFieldControl(
-                  tool.id,
-                  listField,
-                  toolConfig[listField.key],
-                  (key, nextValue, immediate) => {
-                    toolConfig[key] = nextValue;
-                    onConfigUpdate(immediate);
-                  }
-                );
-                optionsBox.replaceChild(newRow, holder.controlRow);
-                holder.controlRow = newRow;
-              }
-              setStatus("Modèle synchronisé appliqué");
-            }
-          }
-        } catch (err) {
-          console.warn("[Multitool:popup] Erreur lors du chargement du modèle global :", err);
-        }
-      }
-
-      onConfigUpdate(true);
+    toggle.addEventListener("change", () => {
+      handlers.onFieldChange(tool.id, "enabled", toggle.checked, true);
     });
 
     tabBtn.addEventListener("click", () => {
@@ -850,8 +853,16 @@ function renderToolTabs(tabsBar, panelsContainer, config, onConfigUpdate) {
 
 (async () => {
   try {
+    const manageSitesBtn = document.getElementById("manageSitesBtn");
+    if (manageSitesBtn) {
+      manageSitesBtn.addEventListener("click", () => {
+        chrome.runtime.openOptionsPage();
+      });
+    }
+
     const site = await getCurrentSiteHost();
     const urlEl = document.getElementById("pageUrl");
+    const headerEl = document.querySelector(".header");
     const toolsSectionEl = document.getElementById("toolsSection");
     const tabsBarEl = document.getElementById("tabsBar");
     const tabPanelsEl = document.getElementById("tabPanels");
@@ -868,43 +879,81 @@ function renderToolTabs(tabsBar, panelsContainer, config, onConfigUpdate) {
       urlEl.textContent = site;
     }
 
-    const siteKey = getSiteStorageKey(site);
-    const siteConfig = await loadSiteConfig(siteKey);
+    let currentScope = "sync";
+    let activeToolId = null;
+    let siteState = await getSiteState(site);
+    let scopeBarEl = null;
 
-    let saveTimer = null;
-    let hasPendingWrite = false;
+    const pendingTimers = new Map();
 
-    const persistNow = async () => {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      hasPendingWrite = false;
-      clearError();
-      try {
-        await saveSiteConfig(siteKey, siteConfig);
-        setStatus("Configuration enregistrée");
-      } catch (e) {
-        setError("Erreur: " + (e && e.message ? e.message : String(e)));
-      }
+    const rerender = () => {
+      if (!tabsBarEl || !tabPanelsEl) return;
+      renderToolTabs(tabsBarEl, tabPanelsEl, siteState, currentScope, activeToolId, {
+        onActiveToolChange: (id) => {
+          activeToolId = id;
+        },
+        onFieldChange: (toolId, fieldKey, nextValue, immediate) => {
+          const timerKey = `${currentScope}:${toolId}:${fieldKey}`;
+          clearTimeout(pendingTimers.get(timerKey));
+
+          const doWrite = async () => {
+            pendingTimers.delete(timerKey);
+            clearError();
+            try {
+              await setSiteField(site, currentScope, toolId, fieldKey, nextValue);
+              siteState = await getSiteState(site);
+              if (immediate) {
+                rerender();
+              }
+              setStatus(
+                currentScope === "local"
+                  ? "Enregistré en local"
+                  : "Configuration synchronisée"
+              );
+            } catch (e) {
+              setError(e?.message || String(e));
+            }
+          };
+
+          if (immediate) {
+            doWrite();
+          } else {
+            pendingTimers.set(timerKey, setTimeout(doWrite, 250));
+          }
+        },
+        onFieldReset: async (toolId, fieldKey) => {
+          clearError();
+          try {
+            await resetSiteField(site, currentScope, toolId, fieldKey);
+            siteState = await getSiteState(site);
+            rerender();
+            setStatus("Valeur réinitialisée");
+          } catch (e) {
+            setError(e?.message || String(e));
+          }
+        }
+      });
     };
 
-    const scheduleSave = (immediate) => {
-      if (immediate) {
-        persistNow();
-        return;
+    const mountScopeBar = () => {
+      if (!headerEl) return;
+      const nextBar = createScopeBar(currentScope, (nextScope) => {
+        currentScope = nextScope;
+        mountScopeBar();
+        rerender();
+      });
+      if (scopeBarEl && scopeBarEl.parentNode) {
+        scopeBarEl.parentNode.replaceChild(nextBar, scopeBarEl);
+      } else {
+        headerEl.appendChild(nextBar);
       }
-      hasPendingWrite = true;
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(persistNow, 250);
+      scopeBarEl = nextBar;
     };
 
-    window.addEventListener("pagehide", () => {
-      if (hasPendingWrite) {
-        persistNow();
-      }
-    });
+    mountScopeBar();
 
     if (toolsSectionEl && tabsBarEl && tabPanelsEl) {
-      renderToolTabs(tabsBarEl, tabPanelsEl, siteConfig, scheduleSave);
+      rerender();
       toolsSectionEl.hidden = false;
     }
   } catch (e) {

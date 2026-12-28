@@ -5,6 +5,7 @@
   let listenersActive = false;
   let mouseDownInfo = null;
   let pickerActive = false;
+  let pickerScope = "sync";
 
   // ===== DÉTECTION DU CONTENEUR SCROLLABLE =====
 
@@ -51,6 +52,7 @@
     const rect = el.getBoundingClientRect();
     return rect.width >= minSize && rect.height >= minSize;
   }
+
   function matchesTargetClass(el) {
     const raw = (currentOptions?.targetClass || "").trim();
     if (!raw) return true;
@@ -156,8 +158,7 @@
   }
 
   function handleTouchEnd(e) {
-    if (pickerActive) return;
-    if (!touchStartInfo) return;
+    if (pickerActive || !touchStartInfo) return;
     const info = touchStartInfo;
     touchStartInfo = null;
 
@@ -279,10 +280,35 @@
       stopListeners();
     }
   };
+
   // ===== SÉLECTEUR D'IMAGE INTERACTIF =====
 
   let hoveredEl = null;
   let pickerBanner = null;
+
+  const DYNAMIC_CLASS_PATTERNS = [
+    /^opacity-/,
+    /^transition(-|$)/,
+    /^duration-/,
+    /^delay-/,
+    /^ease-/,
+    /^animate-/,
+    /^motion-/,
+    /^blur-/,
+    /^(hover|focus|active|group-hover):/,
+    /^(is-|has-)?(loading|loaded|lazy|lazyload|lazyloaded|fade|hidden|visible|active)$/i
+  ];
+
+  function extractStableClasses(el) {
+    const all = Array.from(el.classList || []);
+    if (all.length === 0) return "";
+
+    const stable = all.filter(
+      (cls) => !DYNAMIC_CLASS_PATTERNS.some((pattern) => pattern.test(cls))
+    );
+
+    return (stable.length > 0 ? stable : all).join(" ").trim();
+  }
 
   function clearHoverHighlight() {
     if (hoveredEl) {
@@ -343,31 +369,6 @@
     }
   }
 
-  const DYNAMIC_CLASS_PATTERNS = [
-    /^opacity-/,
-    /^transition(-|$)/,
-    /^duration-/,
-    /^delay-/,
-    /^ease-/,
-    /^animate-/,
-    /^motion-/,
-    /^blur-/,
-    /^(hover|focus|active|group-hover):/,
-    /^(is-|has-)?(loading|loaded|lazy|lazyload|lazyloaded|fade|hidden|visible|active)$/i
-  ];
-
-  function extractStableClasses(el) {
-    const all = Array.from(el.classList || []);
-    if (all.length === 0) return "";
-
-    const stable = all.filter(
-      (cls) => !DYNAMIC_CLASS_PATTERNS.some((pattern) => pattern.test(cls))
-    );
-
-    // Si tout a été filtré, on garde les classes d'origine en secours
-    return (stable.length > 0 ? stable : all).join(" ").trim();
-  }
-
   async function onPickerClick(e) {
     e.preventDefault();
     e.stopPropagation();
@@ -378,20 +379,19 @@
 
     const classes = extractStableClasses(target);
     if (!classes) {
-      showPickerBanner("⚠️ Cette image n'a aucune classe CSS stable (Échap pour annuler)");
+      showPickerBanner("⚠️ Cette image n'a aucune classe CSS (Échap pour annuler)");
       return;
     }
 
+    const scopeToSave = pickerScope;
     stopImagePicker();
 
     try {
       const { getTopLevelHost } = globalThis.MultitoolShared || {};
-      const { getSiteConfig, saveSiteConfig } = globalThis.MultitoolStorage || {};
+      const { setSiteField } = globalThis.MultitoolStorage || {};
       const host = getTopLevelHost?.();
-      if (host && getSiteConfig && saveSiteConfig) {
-        const config = await getSiteConfig(host);
-        config.imageControl.targetClass = classes;
-        await saveSiteConfig(host, config);
+      if (host && typeof setSiteField === "function") {
+        await setSiteField(host, scopeToSave, "imageControl", "targetClass", classes);
       }
     } catch (err) {
       console.error("[Multitool:imageControl] Erreur sauvegarde classe cible :", err);
@@ -406,12 +406,16 @@
     }
   }
 
-  function startImagePicker() {
+  function startImagePicker(scope = "sync") {
     if (pickerActive) return;
     pickerActive = true;
+    pickerScope = scope === "local" ? "local" : "sync";
     mouseDownInfo = null;
     touchStartInfo = null;
-    showPickerBanner("🎯 Cliquez sur une image pour récupérer sa classe (Échap pour annuler)");
+
+    const scopeLabel = pickerScope === "local" ? "Local" : "Sync";
+    showPickerBanner(`🎯 Cliquez sur une image (${scopeLabel}) pour récupérer sa classe (Échap pour annuler)`);
+
     document.addEventListener("mousemove", onPickerMouseMove, true);
     document.addEventListener("click", onPickerClick, true);
     document.addEventListener("keydown", onPickerKeyDown, true);
@@ -419,7 +423,7 @@
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.type === "MULTITOOL_START_IMAGE_PICKER") {
-      startImagePicker();
+      startImagePicker(message.scope);
     }
   });
 })();

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Multitool — Stockage &amp; Sites</title>
+    <title>Multitool — Configuration globale &amp; Stockage</title>
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
@@ -11,10 +11,22 @@
       <header class="page-header">
         <div>
           <h1 class="page-title">Multitool</h1>
-          <p class="page-subtitle">Gestion du stockage synchronisé et des sites configurés</p>
+          <p class="page-subtitle">Configuration globale, stockage synchronisé et sites enregistrés</p>
         </div>
         <button id="refreshBtn" type="button" class="btn-secondary">Actualiser</button>
       </header>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Configuration globale (Sync)</h2>
+            <p class="card-desc">
+              Valeurs héritées par tous les sites où l'outil est activé (sauf surcharge spécifique au site ou locale).
+            </p>
+          </div>
+        </div>
+        <div id="globalToolsContainer" class="global-tools"></div>
+      </section>
 
       <section class="card">
         <h2 class="card-title">Utilisation du stockage synchronisé</h2>

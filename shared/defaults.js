@@ -6,7 +6,6 @@
       description: "Personnalise les raccourcis clavier et le contrôle des lecteurs vidéo.",
       defaultOptions: {
         enabled: false,
-        persistentVolume: null,
         bindings: []
       },
       fields: [
@@ -188,13 +187,6 @@
           placeholder: "700"
         },
         {
-          key: "targetClass",
-          label: "Classe CSS cible (vide = toutes)",
-          type: "classPicker",
-          maxLength: 5000,
-          placeholder: "ex: reader-img"
-        },
-        {
           key: "minImageSize",
           label: "Taille minimale des images (px)",
           type: "number",
@@ -202,6 +194,13 @@
           max: 2000,
           step: 10,
           placeholder: "150"
+        },
+        {
+          key: "targetClass",
+          label: "Classe CSS cible (vide = toutes)",
+          type: "classPicker",
+          maxLength: 500,
+          placeholder: "ex: reader-img"
         },
         {
           key: "preventSiteClick",
@@ -223,15 +222,24 @@
     return window.location.hostname || "";
   }
 
+  function getGlobalConfigKey() {
+    return "global:config";
+  }
+
   function getSiteStorageKey(host) {
     return `site:${host}`;
   }
 
+  function getLocalSiteStorageKey(host) {
+    return `local_site:${host}`;
+  }
+
+  // Conservé pour la migration des anciens modèles globaux (v1 -> v2)
   function getGlobalStorageKey(toolId) {
     return `global_template:${toolId}`;
   }
 
-  function cloneDefaultValue(value) {
+  function cloneValue(value) {
     if (Array.isArray(value)) {
       return value.map((item) => (item && typeof item === "object" ? { ...item } : item));
     }
@@ -246,7 +254,7 @@
     for (const tool of TOOL_DEFINITIONS) {
       const defaults = {};
       for (const [key, val] of Object.entries(tool.defaultOptions)) {
-        defaults[key] = cloneDefaultValue(val);
+        defaults[key] = cloneValue(val);
       }
       config[tool.id] = defaults;
     }
@@ -284,55 +292,158 @@
     return normalized;
   }
 
-  function mergeSiteConfig(rawConfig) {
-    const base = createDefaultSiteConfig();
-    if (!rawConfig || typeof rawConfig !== "object") {
-      return base;
+  function normalizeFieldValue(value, field) {
+    if (value === undefined) return { valid: false };
+
+    if (field.type === "commandList") {
+      if (!Array.isArray(value)) return { valid: false };
+      return { valid: true, value: normalizeCommandList(value, field) };
     }
 
+    if (field.type === "number") {
+      const num = Number(value);
+      if (!Number.isFinite(num)) return { valid: false };
+      return { valid: true, value: clampNumber(num, field.min, field.max) };
+    }
+
+    if (field.type === "checkbox") {
+      if (typeof value !== "boolean") return { valid: false };
+      return { valid: true, value };
+    }
+
+    if (field.type === "select") {
+      const allowed = field.options.some((opt) => opt.value === value);
+      if (!allowed) return { valid: false };
+      return { valid: true, value };
+    }
+
+    if (typeof value === "string") {
+      return { valid: true, value: value.slice(0, field.maxLength ?? 250) };
+    }
+
+    return { valid: false };
+  }
+
+  function isEqualFieldValue(a, b, fieldType) {
+    if (fieldType === "commandList") {
+      const listA = Array.isArray(a) ? a : [];
+      const listB = Array.isArray(b) ? b : [];
+      if (listA.length !== listB.length) return false;
+      for (let i = 0; i < listA.length; i++) {
+        if (
+          listA[i]?.command !== listB[i]?.command ||
+          listA[i]?.key !== listB[i]?.key ||
+          listA[i]?.value !== listB[i]?.value
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (fieldType === "checkbox") {
+      return Boolean(a) === Boolean(b);
+    }
+
+    return a === b;
+  }
+
+  /**
+   * Normalise une couche partielle (globalSync, siteSync ou siteLocal)
+   * en ne gardant que les champs explicitement présents et valides.
+   */
+  function normalizeLayerConfig(rawLayer, { allowEnabled = true } = {}) {
+    const normalized = {};
+    if (!rawLayer || typeof rawLayer !== "object") return normalized;
+
     for (const tool of TOOL_DEFINITIONS) {
-      const saved = rawConfig[tool.id];
+      const saved = rawLayer[tool.id];
       if (!saved || typeof saved !== "object") continue;
 
-      const merged = { ...base[tool.id] };
-      merged.enabled = Boolean(saved.enabled);
+      const toolLayer = {};
 
-      if (saved.persistentVolume === null) {
-        merged.persistentVolume = null;
-      } else if (saved.persistentVolume !== undefined) {
-        const pv = Number(saved.persistentVolume);
-        if (Number.isFinite(pv)) {
-          merged.persistentVolume = clampNumber(pv, 0, 1);
-        }
+      if (allowEnabled && typeof saved.enabled === "boolean") {
+        toolLayer.enabled = saved.enabled;
       }
 
       for (const field of tool.fields || []) {
-        const value = saved[field.key];
-        if (field.type === "commandList") {
-          merged[field.key] = normalizeCommandList(value, field);
-        } else if (field.type === "number") {
-          const num = Number(value);
-          if (Number.isFinite(num)) {
-            merged[field.key] = clampNumber(num, field.min, field.max);
-          }
-        } else if (field.type === "checkbox") {
-          if (typeof value === "boolean") {
-            merged[field.key] = value;
-          }
-        } else if (field.type === "select") {
-          const allowed = field.options.some((opt) => opt.value === value);
-          if (allowed) {
-            merged[field.key] = value;
-          }
-        } else if (typeof value === "string") {
-          merged[field.key] = value.slice(0, field.maxLength ?? 250);
+        if (!(field.key in saved)) continue;
+        const result = normalizeFieldValue(saved[field.key], field);
+        if (result.valid) {
+          toolLayer[field.key] = result.value;
         }
       }
 
-      base[tool.id] = merged;
+      if (Object.keys(toolLayer).length > 0) {
+        normalized[tool.id] = toolLayer;
+      }
     }
 
-    return base;
+    return normalized;
+  }
+
+  /**
+   * Résout la cascade champ par champ :
+   * Défauts -> Global Sync -> Site Sync -> Site Local
+   * Mode Opt-in : `enabled` ne vient jamais de Global Sync.
+   */
+  function resolveCascadeConfig(rawGlobalSync, rawSiteSync, rawSiteLocal) {
+    const config = createDefaultSiteConfig();
+    const sources = {};
+
+    const globalSync = normalizeLayerConfig(rawGlobalSync, { allowEnabled: false });
+    const siteSync = normalizeLayerConfig(rawSiteSync, { allowEnabled: true });
+    const siteLocal = normalizeLayerConfig(rawSiteLocal, { allowEnabled: true });
+
+    for (const tool of TOOL_DEFINITIONS) {
+      const toolId = tool.id;
+      const toolSources = { enabled: "default" };
+
+      // 1. Activation (Opt-in : uniquement Site Sync puis Site Local)
+      if (typeof siteSync[toolId]?.enabled === "boolean") {
+        config[toolId].enabled = siteSync[toolId].enabled;
+        toolSources.enabled = "site-sync";
+      }
+      if (typeof siteLocal[toolId]?.enabled === "boolean") {
+        config[toolId].enabled = siteLocal[toolId].enabled;
+        toolSources.enabled = "site-local";
+      }
+
+      // 2. Champs (cascade champ par champ)
+      for (const field of tool.fields || []) {
+        const key = field.key;
+        toolSources[key] = "default";
+
+        if (globalSync[toolId] && key in globalSync[toolId]) {
+          config[toolId][key] = cloneValue(globalSync[toolId][key]);
+          toolSources[key] = "global";
+        }
+        if (siteSync[toolId] && key in siteSync[toolId]) {
+          config[toolId][key] = cloneValue(siteSync[toolId][key]);
+          toolSources[key] = "site-sync";
+        }
+        if (siteLocal[toolId] && key in siteLocal[toolId]) {
+          config[toolId][key] = cloneValue(siteLocal[toolId][key]);
+          toolSources[key] = "site-local";
+        }
+      }
+
+      sources[toolId] = toolSources;
+    }
+
+    return {
+      config,
+      sources,
+      layers: {
+        globalSync,
+        siteSync,
+        siteLocal
+      }
+    };
+  }
+
+  function mergeSiteConfig(rawConfig) {
+    return resolveCascadeConfig(null, rawConfig, null).config;
   }
 
   function hasConfiguredOptions(toolOptions, toolDef) {
@@ -340,11 +451,7 @@
     const defaults = toolDef.defaultOptions || {};
     for (const field of toolDef.fields || []) {
       const val = toolOptions[field.key];
-      if (field.type === "commandList") {
-        if (Array.isArray(val) && val.length > 0) return true;
-      } else if (field.type === "checkbox") {
-        if (Boolean(val) !== Boolean(defaults[field.key])) return true;
-      } else if (val !== undefined && val !== null && val !== "" && val !== defaults[field.key]) {
+      if (!isEqualFieldValue(val, defaults[field.key], field.type)) {
         return true;
       }
     }
@@ -354,10 +461,17 @@
   globalThis.MultitoolShared = {
     TOOL_DEFINITIONS,
     getTopLevelHost,
+    getGlobalConfigKey,
     getSiteStorageKey,
+    getLocalSiteStorageKey,
     getGlobalStorageKey,
-    hasConfiguredOptions,
+    cloneValue,
     createDefaultSiteConfig,
-    mergeSiteConfig
+    normalizeFieldValue,
+    isEqualFieldValue,
+    normalizeLayerConfig,
+    resolveCascadeConfig,
+    mergeSiteConfig,
+    hasConfiguredOptions
   };
 })();
